@@ -116,7 +116,7 @@ src-tauri/            Rust backend
 tests/frontend/       Vitest + Testing Library
 tests/e2e/            WebdriverIO skeleton
 docs/superpowers/     Design specification and implementation plan
-release/              Installer and recipient documentation
+release/              Recipient documentation
 ```
 
 Data flow is one-directional: UI → `tauriApi` → Rust command → SQLite → DTO →
