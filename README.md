@@ -1,6 +1,6 @@
 # RE.LIC
 
-<img src="src-tauri/icons/128x128.png" alt="RE.LIC icon" width="96" align="right" />
+<img src="src-tauri/icons/app-icon.svg" alt="RE.LIC icon" width="96" align="right" />
 
 **Local-first product archaeology for Windows.** Point RE.LIC at a project
 folder; it reads the folder **read-only** — never running code, package
@@ -50,7 +50,11 @@ Requirements: Windows 10/11 x64 and the Microsoft Edge WebView2 Runtime (present
 on Windows 11 and current Windows 10). No Rust or Node.js is needed to run the
 app.
 
-1. Run `release/RELIC-0.1.0-windows-x64-setup.exe`.
+The packaged installer is a generated binary and is not stored in this
+repository. Build it once with the steps below; the result is a single
+`RELIC-0.1.0-windows-x64-setup.exe`.
+
+1. Run the installer.
 2. If SmartScreen warns, choose **More info → Run anyway** (the build is
    unsigned).
 3. The installer adds **RE.LIC** to the Desktop and Start Menu and installs to
@@ -66,6 +70,7 @@ Build Tools with the Desktop development with C++ workload.
 
 ```bash
 npm install
+npm run icons          # first clone only: generate the binary icon set
 npm run tauri dev      # desktop app
 npm run build          # renderer bundle
 npm run tauri build    # NSIS installer + standalone exe
@@ -73,11 +78,8 @@ npm run tauri build    # NSIS installer + standalone exe
 
 The installer is written to `src-tauri/target/release/bundle/nsis/`, or under
 `%CARGO_TARGET_DIR%\release\bundle\nsis\` when that variable is set. The app
-icon source is `src-tauri/icons/app-icon.svg`; regenerate the icon set with:
-
-```bash
-npx tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons
-```
+icon source is `src-tauri/icons/app-icon.svg`; `npm run icons` regenerates the
+PNG, ICO, and ICNS files the bundle step needs.
 
 If the Tauri CLI reports a version mismatch, align `@tauri-apps/api` with the
 Rust `tauri` crate. As a local workaround only,

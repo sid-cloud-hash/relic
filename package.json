@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "icons": "tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons",
     "tauri": "tauri",
     "test:e2e": "wdio run tests/e2e/wdio.conf.ts"
   },

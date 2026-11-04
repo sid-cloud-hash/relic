@@ -154,8 +154,10 @@ plus an uninstall entry. It is unsigned and has no auto-update; Windows
 SmartScreen warns on first launch. If WebView2 is missing, the installer
 downloads Microsoft's bootstrapper silently — the app itself never goes online.
 
-The app icon lives in `src-tauri/icons/app-icon.svg`; regenerate the PNG/ICO
-set with `npx tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons`.
+The app icon lives in `src-tauri/icons/app-icon.svg`; the repository stores only
+the SVG, so a fresh clone runs `npm run icons` once to generate the PNG/ICO/ICNS
+set the bundle step needs. The same command regenerates the set after an icon
+change.
 
 If the CLI rejects the build with a Tauri version mismatch, see
 *Troubleshooting*. While the installed `@tauri-apps/api` lags the Rust crate,
