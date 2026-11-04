@@ -1,0 +1,17 @@
+{
+  "name": "relic-mini-repo",
+  "version": "1.0.0",
+  "description": "Miniature fixture repository for RE.LIC detector tests",
+  "main": "src/client.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ky": "^1.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "vitest": "^1.5.0"
+  }
+}
