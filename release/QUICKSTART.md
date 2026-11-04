@@ -1,0 +1,111 @@
+# RE.LIC 0.1.0 — Windows quick start
+
+RE.LIC is a local-first desktop app for **product archaeology**. Point it at a
+project folder; it reads the folder **read-only** — it never runs your code,
+package scripts, Git hooks, or network requests — and produces an
+evidence-linked report, an opportunity graph, and a resurrection plan.
+
+Everything stays on your device. No account, no cloud, no remote AI.
+
+This guide covers the single-file installer and the no-install zip. The
+installer is distributed as `RELIC-0.1.0-windows-x64-setup.exe`; the zip
+contains the portable executable and these documents.
+
+## Install (single icon)
+
+1. Run `RELIC-0.1.0-windows-x64-setup.exe`.
+2. Windows may show **"Windows protected your PC"** because the installer is
+   not code-signed. Choose **More info → Run anyway**. Verify the checksum
+   below if you want to confirm the file is intact.
+3. Follow the installer. It installs for the current user only, so it does not
+   ask for administrator rights, and adds:
+   - a **RE.LIC** icon on the Desktop,
+   - a **RE.LIC** entry in the Start Menu,
+   - an uninstall entry under **Settings → Apps → Installed apps**.
+4. Click the **RE.LIC** icon to open the app.
+
+The app installs to `%LOCALAPPDATA%\RE.LIC`, which needs no administrator
+access. Nothing else is installed or started automatically.
+
+### No-install option
+
+The zip `RELIC-0.1.0-windows-x64.zip` contains the same app as a portable
+executable. Extract it and double-click `RELIC-0.1.0-windows-x64.exe`. Keep
+the README files with it if you want them; the app itself is one file.
+
+## Requirements
+
+- Windows 10 or Windows 11, 64-bit.
+- Microsoft Edge WebView2 Runtime. It ships with Windows 11 and current Windows
+  10 updates. If it is missing, the installer tries to download and install it
+  silently; that step needs internet access. The app itself never goes online.
+- ~80 MB of free disk space.
+
+No Rust, Node.js, or other runtime is required to run this package.
+
+## First run
+
+Choose **Open demo specimen** to explore the interface without reading any
+files, or **Excavate a folder** to scan a real project after the consent
+screen.
+
+## Your data
+
+- Saved artifacts live in `%APPDATA%\com.relic.app\relic.sqlite`, in a local
+  SQLite database.
+- Scans never leave the machine. Credentials found in source files are stored
+  only as a redacted marker with a category and source location — never the
+  raw value.
+- Uninstalling removes the program but keeps your saved artifacts. To remove
+  everything, close RE.LIC and delete that database file.
+
+## What a scan does
+
+- Reads file names, sizes, and bounded text from the folder you select.
+- Limits: 5,000 files, 1 MiB per file, 64 MiB total, depth 32, 30 seconds.
+  Reaching a limit marks the artifact `partial` rather than failing.
+- Skips symlinks, junctions, and `.git` pointers that resolve outside the
+  selected folder.
+- Does not follow links, execute anything, or make network requests.
+- `Cancel scan` stops the walk and saves nothing.
+
+Every conclusion is labeled `ObservedFact`, `InferredInsight`, `Hypothesis`, or
+`Recommendation`, and every capability, finding, and opportunity links to
+inspectable evidence IDs.
+
+## Verify the download
+
+From PowerShell in this folder:
+
+```powershell
+Get-FileHash .\RELIC-0.1.0-windows-x64-setup.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+The hash must match the installer line in `SHA256SUMS.txt`. For the portable
+build, run the same check against `RELIC-0.1.0-windows-x64.exe`.
+
+## Uninstall
+
+Use **Settings → Apps → Installed apps → RE.LIC → Uninstall**, or the Start
+Menu uninstall entry. The Desktop and Start Menu icons are removed.
+
+## Known limitations
+
+- **Unsigned installer and app.** SmartScreen will warn; there is no
+  code-signing certificate in this build.
+- **No auto-update.** This is a standalone 0.1.0 build.
+- **Automated end-to-end UI tests were not executed** for this package. Unit,
+  integration, type, and build checks passed, and a manual smoke test
+  (install → launch → open demo → report/graph) succeeded on Windows 11.
+- **Corporate device policies.** If Windows reports *"blocked by your
+  organization's Device Guard policy"*, the machine's application-control
+  policy rejects unsigned executables. That is an IT policy decision, not an
+  app error; ask your administrator or run it on a personal device.
+- The app has no delete action for saved artifacts in the UI; remove the
+  database file to clear the vault.
+
+## Developer build
+
+See `USAGE.md` for the source build, test commands, architecture, and
+troubleshooting. The source project is not part of this package.

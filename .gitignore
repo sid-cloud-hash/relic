@@ -1,0 +1,14 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+*.tsbuildinfo
+
+# Agent process notes, not part of the application
+.superpowers/
+
+# Prebuilt portable artifacts stay out of Git; the NSIS installer is tracked.
+release/RELIC-0.1.0-windows-x64/
+release/RELIC-0.1.0-windows-x64.exe
+release/RELIC-0.1.0-windows-x64.zip
+release/SHA256SUMS.txt
