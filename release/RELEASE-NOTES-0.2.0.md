@@ -95,6 +95,25 @@ Executed on the release host:
 | `npm run build` | pass; production bundle emitted to `dist/` |
 | `npm audit --omit=dev` | 0 vulnerabilities in production dependencies |
 
+### Database migration verification
+
+Executed against a disposable copy of the local v1 vault and a full v1
+fixture, using the production `SqliteStore::open` migration path and bundled
+SQLite (in a Linux container because this host policy blocks newly linked
+unsigned binaries):
+
+- v1 → v2 → v3 completed additively; source, scan, evidence, finding,
+  capability, opportunity, resurrection, graph, link, and preference rows were
+  unchanged.
+- `PRAGMA foreign_key_check` was empty and `PRAGMA integrity_check` returned
+  `ok` before and after. Artifacts and summaries loaded, and reopening the
+  migrated database preserved the counts.
+- A deliberately forced migration-3 failure rolled back its transaction, left
+  `user_version` at 2, and preserved all rows.
+
+The original local database was never migrated; its SHA-256 was unchanged, and
+the disposable copies were deleted.
+
 The host's Application Control policy blocks newly linked unsigned executables.
 To compile the final source, the version metadata was temporarily aligned with
 the host's cached Tauri build script and restored to 0.2.0 afterward. Test
@@ -108,7 +127,9 @@ Not executed on the release host:
   failure; the CI workflow runs `cargo test --all-targets` on Windows.
 - **WebdriverIO E2E.** Requires `tauri-driver`, `msedgedriver`, and a release
   binary; `msedgedriver` is absent and a release binary cannot be produced on
-  this host.
+  this host. GitHub-hosted Windows runners cannot substitute: WebView2 Runtime
+  150 and later ignore the debugging-port argument for elevated processes, and
+  hosted runners are elevated, so no driver session can start.
 - **NSIS installer build and install/uninstall test.** The release build is
   blocked by the same policy. The CI packaging job builds the installer for
   tags and manual dispatches.
