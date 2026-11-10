@@ -247,6 +247,13 @@ Before an E2E run, build the release binary and install the E2E prerequisites:
 Then run `npm run test:e2e`. The config fails with an actionable message when
 `tauri-driver` or the release binary is missing.
 
+This suite has not been executed for 0.2.0, and GitHub-hosted Windows runners
+are not a usable environment for it: WebView2 Runtime 150 and later ignore the
+`--remote-debugging-port` argument for elevated processes, while hosted runners
+run elevated, so `tauri-driver` cannot create a session. Use a non-elevated
+interactive Windows host with a matching Edge WebDriver, or a self-hosted runner
+that is not elevated, until Tauri provides a compatible driver path.
+
 ---
 
 ## Command reference
