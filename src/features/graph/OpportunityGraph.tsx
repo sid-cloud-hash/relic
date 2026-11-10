@@ -1,6 +1,7 @@
-import { useState, type JSX, type KeyboardEvent } from "react";
-import type { GraphEdgeDto, GraphNodeDto } from "@/app/model";
+import { useMemo, useState, type JSX, type KeyboardEvent } from "react";
+import type { EvidenceDto, GraphEdgeDto, GraphNodeDto } from "@/app/model";
 import { ClaimBadge } from "@/components/ClaimBadge";
+import { buildEvidenceIndex, evidenceSummary } from "@/lib/evidence";
 
 const LAYERS = [
   "repository",
@@ -66,12 +67,15 @@ function opportunityIdFor(node: GraphNodeDto): string {
 
 export function OpportunityGraph({
   graph,
+  evidence,
   onSelectOpportunity
 }: {
   graph: { nodes: GraphNodeDto[]; edges: GraphEdgeDto[] };
+  evidence: EvidenceDto[];
   onSelectOpportunity: (opportunityId: string) => void;
 }): JSX.Element {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const evidenceById = useMemo(() => buildEvidenceIndex(evidence), [evidence]);
   const height = graphHeight(graph.nodes);
   const positions = layoutNodes(graph.nodes, height);
   const selected = graph.nodes.find((node) => node.id === selectedId) ?? null;
@@ -165,10 +169,20 @@ export function OpportunityGraph({
             </div>
             <p className="graph-confidence">Confidence: {selected.confidence.toFixed(2)}</p>
             <ul className="graph-evidence">
-              {selected.evidenceIds.map((evidenceId) => (
-                <li key={evidenceId}>Evidence id: {evidenceId}</li>
-              ))}
+              {selected.evidenceIds.map((evidenceId) => {
+                const item = evidenceById.get(evidenceId);
+                return item ? (
+                  <li key={evidenceId}>{evidenceSummary(item)}</li>
+                ) : (
+                  <li key={evidenceId} className="evidence-missing">
+                    Evidence unavailable
+                  </li>
+                );
+              })}
             </ul>
+            {selected.evidenceIds.length === 0 ? (
+              <p className="quiet-note">No evidence is linked to this node.</p>
+            ) : null}
             {selected.kind === "product" ? (
               <button
                 type="button"
@@ -183,7 +197,7 @@ export function OpportunityGraph({
           <>
             <p>Select a node to inspect its evidence links.</p>
             {hasNodes ? (
-              <p className="quiet-note">Each node lists its evidence IDs when selected.</p>
+              <p className="quiet-note">Each node lists its evidence when selected.</p>
             ) : (
               <p className="quiet-note">No graph nodes were recovered.</p>
             )}

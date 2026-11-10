@@ -29,8 +29,9 @@ npm run tauri dev
 ```
 
 The RE.LIC window opens. Choose **Excavate a folder**, read and confirm the
-consent screen, pick a local project directory, and wait for the scan stages to
-finish. The report, opportunity graph, and resurrection plan follow.
+consent screen, optionally list folders or files to skip, pick a local project
+directory, and wait for the scan stages to finish. The report, opportunity
+graph, and resurrection plan follow.
 
 With no project at hand, choose **Open demo specimen**. Demo data is structured
 sample content — it never reads a folder and is labeled `DEMO SPECIMEN`
@@ -52,7 +53,7 @@ npm run build      # production renderer bundle
 
 ## What works today
 
-Last updated **2026-11-04**.
+Last updated **2026-11-10**.
 
 | Capability | Status |
 | --- | --- |
@@ -60,8 +61,21 @@ Last updated **2026-11-04**.
 | Claim/evidence/artifact model (`src/app/model.ts`) | Working |
 | SQLite persistence, transactional saves, secret redaction | Working |
 | Bounded file discovery + 8 evidence detectors | Working |
+| Relative scan exclusions (up to 32) and path-free live progress | Working |
+| File classification before text reading (code/docs/manifest/test/data/asset/binary) | Working |
+| Indexed schema v3 with sequential migrations and WAL | Working |
+| Architecture and technology-stack intelligence (modules, entry points, build files, API handlers) | Working |
+| Dependency inventory with scopes, manifest lines, and lockfile-resolved versions | Working |
+| Technical-debt signals (large files, duplication, branch density, possibly unused modules, documentation gaps) | Working |
+| Testing-maturity signals and potential security-pattern findings | Working |
+| Severity-ranked, evidence-linked report with recommendations and explicit limits | Working |
 | Rules → findings, capabilities, opportunities, graph, resurrection | Working |
-| Six Tauri commands: select, scan, cancel, get, list, demo | Working |
+| Ten Tauri commands: select, scan, cancel, get, list, delete, demo, export Markdown, get/save preferences | Working |
+| Vault dashboard with per-artifact finding counts, search, sort, and delete confirmation | Working |
+| Report outline, finding/dependency filters, evidence index, and capped rendering | Working |
+| Markdown report export through the native save dialog | Working |
+| Settings for default exclusions and reduced motion, stored locally | Working |
+| Skip link, focus management, keyboard-operable controls, live announcements | Working |
 | Consent gate, artifact vault, excavation progress, cancellation | Working |
 | Artifact report with evidence disclosure | Working |
 | Custom SVG seven-layer opportunity graph | Working |
@@ -71,23 +85,28 @@ Last updated **2026-11-04**.
 
 ### What the current UI actually is
 
-A complete local MVP. The home screen offers folder excavation, the built-in
-demo specimen, and a vault of saved artifacts. The consent screen states the
-local-only limits before any read. Excavation shows five stages on a timer; the
-last stage stays active until the scan actually returns, and `Cancel scan`
-aborts the running scan without saving an artifact. A failed scan offers
-`Retry scan` and `Choose another folder` instead of trapping you on the same
-path. The vault refreshes after a scan, so `Back to vault` shows what was just
-saved, and it loads artifact summaries only — the full report is fetched when
-you open an entry. An empty folder is reported as `empty`, not as a completed
-scan with zero findings. The report shows identity, anatomy, capabilities,
-dormancy, signals, and opportunities; every card carries a claim type and a
-`Show evidence` disclosure with relative path, line range, observation,
-confidence, redaction status, and rule ID. The graph is a hand-built SVG with
-keyboard-operable node buttons; it grows vertically for crowded layers, and
-selecting a product node opens its resurrection plan. The plan separates
-assets, gaps, scope, roadmap, validation, assumptions, uncertainty, and
-evidence IDs.
+A complete local MVP. The shell keeps a skip link, header, breadcrumbs, and
+Settings reachable from every view. Home offers folder excavation, the demo
+specimen, and a vault with per-artifact finding counts, source-name search,
+sorting, loading and empty states, and deletion after inline confirmation; full
+reports are fetched only when an entry is opened. Consent states the local-only
+limits before any read, validates exclusions field by field, shows removable
+chips, and pre-fills saved defaults. Excavation shows only the stages the
+backend reports: discovery stays indeterminate, analysis becomes determinate
+once the file total is known, and `Cancel scan` stops the walk between entries.
+A failed scan offers `Retry scan` and `Choose another folder`. The report starts
+with severity counts, a recommended next step, and an in-page section outline,
+then shows collapsible sections for identity, anatomy, capabilities, dormancy,
+signals, opportunities, intelligence, and security concerns. Findings carry
+severity, claim type, confidence, a recommendation, and a `Show evidence`
+disclosure with relative path, line range, observation, redaction status, and
+rule ID. Finding and dependency groups support text search, severity filters,
+and 50-row paging. `Export Markdown` saves the stored redacted artifact through
+the native dialog. The graph is a hand-built SVG with keyboard-operable node
+buttons; selecting a product node opens its resurrection plan, and plan
+navigation uses the same opportunity selection. A closing section lists what
+the report cannot verify — for example, whether the code runs, whether tests
+pass, or whether a dependency has known vulnerabilities.
 
 ---
 
@@ -95,24 +114,40 @@ evidence IDs.
 
 1. **Consent gate.** You pick a local source folder. RE.LIC reads only that
    folder. It never runs your code, package scripts, Git hooks, or any network
-   request.
+   request. The optional skip list accepts up to 32 paths relative to the
+   chosen folder (for example `node_modules` or `dist/generated`); absolute
+   paths and dot segments are rejected, and the list applies to the current
+   scan. The consent screen pre-fills default exclusions saved in Settings.
 2. **Excavation.** A bounded walk classifies files and detects evidence:
    manifests, language, entry points, tests, docs, markers, Git activity, and
-   potential credentials. Limits: 5,000 files, 1 MiB per file, 64 MiB total,
-   depth 32, 50,000 directory entries, and 30 seconds. Evidence is capped at
-   64 items per file and 5,000 per scan. Hitting a limit marks the artifact
-   `partial` instead of failing silently. Symlinks, junctions, and other
-   reparse points are skipped; a `.git` pointer that resolves outside the
-   selected folder is ignored. The work runs off the UI thread, and
-   `Cancel scan` stops the walk between entries and persists nothing.
+   potential credentials. Classification runs before any text read: code,
+   documentation, manifests, tests, and small data files may be read, while
+   binaries, assets, generated bundles, and lockfiles are not mined for text
+   evidence. Limits: 5,000 files, 1 MiB per file, 64 KiB of text inspected per
+   file, 64 MiB total, depth 32, 50,000 directory entries, and 30 seconds.
+   Evidence is capped at 64 items per file and 5,000 per scan. Hitting a limit, or failing to read an entry, marks
+   the artifact `partial` instead of failing silently. Symlinks, junctions, and
+   other reparse points are skipped; a `.git` pointer that resolves outside the
+   selected folder is ignored. The work runs on a blocking worker, the renderer
+   receives path-free discovery and analysis counts, and `Cancel scan` stops
+   the walk between entries. A scan cancelled before it commits saves nothing;
+   one whose cancel arrives after the final check may remain in the vault.
 3. **Vault.** Each real scan becomes an immutable artifact in a local SQLite
-   database. The schema cascades dependent rows when a source is removed, but
-   the MVP UI exposes no delete action. A folder with no files is saved with
-   status `empty`; the report states that no files were found.
+   database. The schema is versioned (`user_version`); upgrades run as
+   sequential, additive transactions, so an existing vault keeps its rows and
+   gains new indexes without a rebuild. The schema cascades dependent rows when
+   a source is removed. Vault rows can be deleted after an inline confirmation;
+   this removes the saved scan from the database and never touches the scanned
+   folder. A folder with no files is saved with status `empty`; the report
+   states that no files were found.
 4. **Report.** Every conclusion is a typed claim — `ObservedFact`,
    `InferredInsight`, `Hypothesis`, or `Recommendation` — and every capability,
    finding, and opportunity links to one or more **evidence IDs** you can
-   inspect. Nothing is asserted without a source.
+   inspect. Nothing is asserted without a source. Measured values (file sizes,
+   line counts, test/file ratios, dependency declarations, entry points) are
+   `ObservedFact`; framework, layering, and dead-code judgments are
+   `InferredInsight` and say what they were inferred from. Findings are sorted
+   by severity and then confidence; each carries a recommendation.
 5. **Capability graph.** A custom SVG visualization (no graph library) across
    repository, capability, problem, audience, product, monetization, and
    resurrection layers.
@@ -122,6 +157,25 @@ evidence IDs.
    routes through a scan, is never persisted as user data, and never implies
    your code was analyzed.
 
+### Export and settings
+
+- **Export Markdown.** Open a report and choose `Export Markdown`. The native
+  save dialog suggests a bounded name such as `relic-my-project-2026-11-10.md`;
+  you choose the folder and may rename it. Rust writes the file from the stored
+  artifact, so the export contains the same redacted evidence as the report. It
+  does not re-read the folder, include file bodies, or include the graph. A
+  cancelled dialog writes nothing. The report announces `Report exported as
+  <name>.` or a save error.
+- **Settings.** Choose `Settings` in the header. Default exclusions are one
+  entry per line (up to 32, 128 characters each); entries must be relative
+  paths without backslashes, drive letters, `.`/`..` segments, or control
+  characters, and invalid or duplicate entries are identified before saving.
+  `Reduce motion` disables the app's transitions
+  in addition to the operating-system preference. Both values are stored in the
+  local SQLite `preference` table, apply to the whole device profile, and are
+  never sent anywhere. Corrupt stored values fall back to defaults instead of
+  blocking the app.
+
 ### Privacy limits
 
 Credential evidence is stored **only** as
@@ -130,6 +184,11 @@ The raw value is never persisted, logged, or displayed. Absolute paths never
 appear in evidence, errors, or the UI. Git activity is read only from the
 selected folder's own metadata; links and `gitdir:` pointers that resolve
 outside the selected folder are ignored.
+
+Intelligence adds no outbound data flow. No vulnerability feed or advisory API
+is consulted, so the app never calls a package vulnerable. No AI model is
+invoked: the report is deterministic, and there is no account, key, or prompt
+that could send source code anywhere.
 
 ---
 
@@ -146,7 +205,7 @@ The renderer bundle is written to `dist/`. `bundle.active` is `true` with the
 - the standalone app at `src-tauri/target/release/relic.exe`, or under
   `%CARGO_TARGET_DIR%\release\relic.exe` when `CARGO_TARGET_DIR` is set;
 - a per-user installer at
-  `...\release\bundle\nsis\RE.LIC_0.1.0_x64-setup.exe`.
+  `...\release\bundle\nsis\RE.LIC_0.2.0_x64-setup.exe`.
 
 The installer needs no administrator rights. It installs to
 `%LOCALAPPDATA%\RE.LIC` and creates Desktop and Start Menu **RE.LIC** shortcuts
@@ -159,23 +218,25 @@ the SVG, so a fresh clone runs `npm run icons` once to generate the PNG/ICO/ICNS
 set the bundle step needs. The same command regenerates the set after an icon
 change.
 
-If the CLI rejects the build with a Tauri version mismatch, see
-*Troubleshooting*. While the installed `@tauri-apps/api` lags the Rust crate,
-this environment builds with
-`npm run tauri build -- --ignore-version-mismatches`; align the versions before
-public distribution rather than relying on that flag.
+`@tauri-apps/api` and the Rust `tauri` crate are aligned on the 2.12 minor
+release. If you update one, update the other before building. If the CLI still
+reports a mismatch, see *Troubleshooting*; use
+`npm run tauri build -- --ignore-version-mismatches` only as a local workaround,
+never for a distributed build.
 
 ### Send the app
 
 The primary deliverable is the single-file installer
-`release/RELIC-0.1.0-windows-x64-setup.exe`. A recipient runs it once, then
+`release/RELIC-0.2.0-windows-x64-setup.exe`. A recipient runs it once, then
 clicks the **RE.LIC** icon on the Desktop or Start Menu.
 
-`release/RELIC-0.1.0-windows-x64.zip` is the no-install alternative: the
+`release/RELIC-0.2.0-windows-x64.zip` is the no-install alternative: the
 standalone executable plus `QUICKSTART.md`, this guide, and `SHA256SUMS.txt`.
 Recipients need Windows 10/11 x64 and WebView2; they do not need Rust or
 Node.js. A manual install → launch → demo smoke test passed on Windows 11 on
-2026-11-04. Regenerate the checksums after changing any packaged file.
+2026-11-04 for the 0.1.0 build. No 0.2.0 installer has been built, installed,
+or smoke-tested in this environment yet. Regenerate the checksums after changing
+any packaged file.
 
 Before an E2E run, build the release binary and install the E2E prerequisites:
 
@@ -208,13 +269,16 @@ Then run `npm run test:e2e`. The config fails with an actionable message when
 src/                  React renderer
   app/                DTOs, Tauri facade, accessible shell
   components/         Claim badge, demo badge, evidence disclosure
-  features/           Home, excavation, artifact report, graph, resurrection
+  features/           Home, excavation, artifact report, settings, graph, resurrection
 src-tauri/            Rust backend
-  src/persistence/    SQLite store + migrations
-  src/discovery/      Bounded read-only walk
-  src/detectors/      Evidence detectors
+  migrations/         Versioned, additive schema migrations
+  src/persistence/    SQLite store + migration runner
+  src/discovery/      Bounded read-only walk + exclusions
+  src/detectors/      File classification + facts + evidence detectors
+  src/intelligence/   Architecture, dependencies, debt, testing, risk, profile
   src/domain/         Rules, graph, resurrection
-  src/services/       Scan orchestration
+  src/export/         Markdown report renderer
+  src/services/       Scan orchestration + preferences (blocking worker)
 tests/frontend/       Vitest + Testing Library
 tests/e2e/            WebdriverIO skeleton
 docs/superpowers/     Binding spec + implementation plan
@@ -232,6 +296,11 @@ network directly.
 - No raw secrets anywhere in evidence, errors, or logs — redacted markers only.
 - No absolute source paths in evidence, errors, or the UI.
 - No GitHub, Supabase, Hugging Face, or any remote endpoint in the MVP.
+- Markdown export writes only the redacted artifact already in the vault, and
+  only after you choose a destination in the native save dialog.
+- No vulnerability database and no vulnerability verdicts; security findings
+  are pattern matches for you to review.
+- No AI model, key, or prompt; analysis is deterministic and offline.
 - Every claim typed; every derivative claim linked to evidence IDs.
 - Demo content is never presented as scan output.
 
@@ -243,7 +312,8 @@ network directly.
 | --- | --- |
 | `cargo: command not found` | Add `%USERPROFILE%\.cargo\bin` to `PATH` or restart the terminal after rustup. |
 | Build error mentioning `link.exe` | Install Visual Studio Build Tools with the **C++ workload** (MSVC), then retry. |
-| `os error 4551` while building | Machine application-control policy is blocking build-script executables under the default target. Set `CARGO_TARGET_DIR` to a writable location outside the project (for example a temp directory) and rebuild. |
+| `os error 4551` while building | Machine application-control policy is blocking a freshly built executable, sometimes even a build script. Try a writable target directory outside the project (`CARGO_TARGET_DIR`); if build scripts are blocked there too, the host policy must allow the build. |
+| `cargo test` says the test binary was blocked | Application-control policy refused to execute the freshly linked test executable. Compilation still succeeds; run the suite on a host whose policy allows it. |
 | Tauri CLI rejects the build with a version mismatch | The `@tauri-apps/api` minor must match the Rust `tauri` crate minor. Align them with an install; as a last resort only, `npm run tauri build -- --ignore-version-mismatches`. |
 | `STATIC_VCRUNTIME is deprecated` warning during build | A harmless notice from the Tauri build script in the installed version; the release binary still completes. It is not a build failure. |
 | Port 5173 already in use | Another Vite instance is running; use it or stop it. |

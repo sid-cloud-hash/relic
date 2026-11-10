@@ -641,7 +641,7 @@ fn language_label(item: &Evidence) -> Option<String> {
     let label = item
         .observation
         .strip_prefix("Detected ")
-        .and_then(|rest| rest.split(" from file extension").next())
+        .and_then(|rest| rest.split(" from ").next())
         .unwrap_or(item.observation.as_str());
     safe_text(label)
 }

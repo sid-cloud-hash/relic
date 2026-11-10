@@ -16,6 +16,10 @@ use regex::Regex;
 use crate::discovery::{file_fingerprint, DiscoveredFile};
 use crate::domain::model::Evidence;
 
+pub(crate) mod facts;
+
+pub(crate) use facts::{FactKind, FileFacts, LineHit, ManifestKind};
+
 /// Upper bound for any detector text read. Discovery additionally excludes
 /// files larger than the scan's per-file limit.
 const MAX_DETECTOR_READ_BYTES: u64 = 64 * 1024;
@@ -40,9 +44,88 @@ const MAX_MANIFEST_LABEL_CHARS: usize = 96;
 
 const SECRET_OBSERVATION: &str = "Potential credential detected [REDACTED]";
 
+/// Coarse classification of a discovered file. It decides which text
+/// heuristics are worth running, so an unknown extension is treated as opaque
+/// rather than assumed to be source code. This is a filename-level judgment,
+/// not language parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    Code,
+    Documentation,
+    Manifest,
+    Test,
+    Data,
+    Asset,
+    Binary,
+    Other,
+}
+
+const CODE_EXTENSIONS: &[&str] = &[
+    "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "rs", "py", "pyi", "pyw", "go", "java",
+    "kt", "kts", "c", "h", "cc", "cpp", "cxx", "hpp", "hxx", "cs", "rb", "php", "swift", "scala",
+    "sc", "hs", "lua", "sh", "bash", "zsh", "ps1", "psm1", "sql", "html", "htm", "css", "scss",
+    "sass", "less", "vue", "svelte", "dart", "ex", "exs", "erl", "clj", "fs", "fsx", "pl", "r",
+];
+
+const DOC_EXTENSIONS: &[&str] = &["md", "mdx", "rst", "adoc", "asciidoc", "txt", "org"];
+
+const DATA_EXTENSIONS: &[&str] = &[
+    "json", "jsonc", "json5", "yaml", "yml", "toml", "csv", "tsv", "xml", "lock", "map", "ndjson",
+];
+
+const ASSET_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "woff", "woff2",
+    "ttf", "otf", "eot", "mp3", "wav", "ogg", "flac", "mp4", "webm", "mov", "avi", "pdf", "zip",
+    "gz", "tgz", "tar", "7z", "rar", "jar", "exe", "dll", "so", "dylib", "node", "wasm", "class",
+];
+
+const MANIFEST_NAMES: &[&str] = &[
+    "package.json",
+    "cargo.toml",
+    "pyproject.toml",
+    "requirements.txt",
+    "go.mod",
+    "pom.xml",
+    "composer.json",
+    "gemfile",
+    "cmakelists.txt",
+    "makefile",
+];
+
 /// A detector inspects one discovered file and emits evidence only.
-pub trait Detector {
-    fn detect(&self, file: &DiscoveredFile, root: &Path) -> Vec<Evidence>;
+trait Detector {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence>;
+}
+
+/// Per-file detector input: the discovered file, the scan root, and a bounded
+/// text prefix read at most once even when several detectors want it.
+struct DetectorContext<'a> {
+    file: &'a DiscoveredFile,
+    root: &'a Path,
+    kind: FileKind,
+    text: OnceLock<Option<String>>,
+}
+
+impl<'a> DetectorContext<'a> {
+    fn new(file: &'a DiscoveredFile, root: &'a Path) -> Self {
+        Self {
+            file,
+            root,
+            kind: classify(file),
+            text: OnceLock::new(),
+        }
+    }
+
+    /// Returns the bounded text prefix, reading it on first use. Assets and
+    /// binary files never produce text, so no image or archive body is read.
+    fn text(&self) -> Option<&str> {
+        if matches!(self.kind, FileKind::Binary | FileKind::Asset) {
+            return None;
+        }
+        self.text
+            .get_or_init(|| read_text(self.root, self.file))
+            .as_deref()
+    }
 }
 
 /// Run every deterministic detector for one file.
@@ -53,6 +136,16 @@ pub fn detect_all(file: &DiscoveredFile, root: &Path) -> Vec<Evidence> {
 /// Run every detector and report whether the per-file evidence cap truncated
 /// the result. The scan service uses the flag to mark the artifact partial.
 pub fn detect_all_bounded(file: &DiscoveredFile, root: &Path) -> (Vec<Evidence>, bool) {
+    let (evidence, truncated, _) = detect_all_with_facts(file, root);
+    (evidence, truncated)
+}
+
+/// Runs every detector once and also returns the bounded measurements the
+/// analysis pass needs. The file text is read at most once per file.
+pub(crate) fn detect_all_with_facts(
+    file: &DiscoveredFile,
+    root: &Path,
+) -> (Vec<Evidence>, bool, FileFacts) {
     static LANGUAGE: LanguageDetector = LanguageDetector;
     static MANIFEST: ManifestDetector = ManifestDetector;
     static DOCS: DocsDetector = DocsDetector;
@@ -71,66 +164,189 @@ pub fn detect_all_bounded(file: &DiscoveredFile, root: &Path) -> (Vec<Evidence>,
         &SECRETS,
     ];
 
+    let context = DetectorContext::new(file, root);
+    // A path that escapes the root must not produce evidence at all: even a
+    // name-only manifest observation would claim a file outside the scan.
+    if resolved_path(root, &file.relative_path).is_none() {
+        return (Vec::new(), false, facts::collect(&context));
+    }
     let mut evidence = Vec::new();
     for detector in detectors {
-        evidence.extend(detector.detect(file, root));
+        evidence.extend(detector.detect(&context));
     }
     let truncated = evidence.len() > MAX_EVIDENCE_PER_FILE;
-    evidence.truncate(MAX_EVIDENCE_PER_FILE);
-    (evidence, truncated)
+    if truncated {
+        // Credential rows are security-relevant and must survive the per-file
+        // cap: a file full of TODO markers cannot be allowed to hide them.
+        let secret_count = evidence
+            .iter()
+            .filter(|item| item.category == "secret")
+            .count();
+        let mut other_budget = MAX_EVIDENCE_PER_FILE.saturating_sub(secret_count);
+        evidence.retain(|item| {
+            if item.category == "secret" {
+                return true;
+            }
+            if other_budget == 0 {
+                return false;
+            }
+            other_budget -= 1;
+            true
+        });
+        evidence.truncate(MAX_EVIDENCE_PER_FILE);
+    }
+    let file_facts = facts::collect(&context);
+    (evidence, truncated, file_facts)
+}
+
+fn classify(file: &DiscoveredFile) -> FileKind {
+    if file.is_binary {
+        return FileKind::Binary;
+    }
+    let name = file_name_lower(file);
+    if MANIFEST_NAMES.contains(&name.as_str()) {
+        return FileKind::Manifest;
+    }
+    let Some(extension) = extension_lower(file) else {
+        if name.starts_with("readme")
+            || name.starts_with("license")
+            || name.starts_with("changelog")
+        {
+            return FileKind::Documentation;
+        }
+        return FileKind::Other;
+    };
+    if DOC_EXTENSIONS.contains(&extension.as_str()) {
+        return FileKind::Documentation;
+    }
+    if DATA_EXTENSIONS.contains(&extension.as_str()) {
+        return FileKind::Data;
+    }
+    if ASSET_EXTENSIONS.contains(&extension.as_str()) {
+        return FileKind::Asset;
+    }
+    if CODE_EXTENSIONS.contains(&extension.as_str()) {
+        return if is_test_file(file) {
+            FileKind::Test
+        } else {
+            FileKind::Code
+        };
+    }
+    FileKind::Other
 }
 
 struct LanguageDetector;
 
 impl Detector for LanguageDetector {
-    fn detect(&self, file: &DiscoveredFile, _root: &Path) -> Vec<Evidence> {
-        if file.is_binary {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
+        let file = context.file;
+        if matches!(context.kind, FileKind::Binary | FileKind::Asset) {
             return Vec::new();
         }
-        let Some(extension) = extension_lower(file) else {
+
+        if let Some(extension) = extension_lower(file) {
+            if let Some(language) = language_for_extension(&extension) {
+                return vec![make_evidence(
+                    "language",
+                    format!("Detected {language} from file extension .{extension}"),
+                    EvidenceSite::of(file, "language.detect"),
+                    1.0,
+                )];
+            }
+        }
+
+        // Extensionless scripts declare their language on the first line.
+        let Some(language) = context.text().and_then(shebang_language) else {
             return Vec::new();
         };
-        let language = match extension.as_str() {
-            "ts" | "tsx" => "TypeScript",
-            "rs" => "Rust",
-            "py" => "Python",
-            "js" | "jsx" => "JavaScript",
-            "md" => "Markdown",
-            _ => return Vec::new(),
-        };
-
         vec![make_evidence(
             "language",
-            format!("Detected {language} from file extension .{extension}"),
+            format!("Detected {language} from interpreter directive"),
             EvidenceSite::of(file, "language.detect"),
-            1.0,
+            0.9,
         )]
+    }
+}
+
+fn language_for_extension(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "ts" | "tsx" | "mts" | "cts" => "TypeScript",
+        "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
+        "rs" => "Rust",
+        "py" | "pyi" | "pyw" => "Python",
+        "go" => "Go",
+        "java" => "Java",
+        "kt" | "kts" => "Kotlin",
+        "c" | "h" => "C",
+        "cc" | "cpp" | "cxx" | "hpp" | "hxx" => "C++",
+        "cs" => "C#",
+        "rb" => "Ruby",
+        "php" => "PHP",
+        "swift" => "Swift",
+        "scala" | "sc" => "Scala",
+        "hs" => "Haskell",
+        "lua" => "Lua",
+        "sh" | "bash" | "zsh" => "Shell",
+        "ps1" | "psm1" => "PowerShell",
+        "sql" => "SQL",
+        "html" | "htm" => "HTML",
+        "css" | "scss" | "sass" | "less" => "CSS",
+        "vue" => "Vue",
+        "svelte" => "Svelte",
+        "md" | "mdx" => "Markdown",
+        "dart" => "Dart",
+        "ex" | "exs" => "Elixir",
+        "erl" => "Erlang",
+        "clj" => "Clojure",
+        "fs" | "fsx" => "F#",
+        "pl" => "Perl",
+        "r" => "R",
+        _ => return None,
+    })
+}
+
+fn shebang_language(text: &str) -> Option<&'static str> {
+    let directive = text.lines().next()?.trim_start().strip_prefix("#!")?;
+    if directive.contains("python") {
+        Some("Python")
+    } else if ["node", "deno", "bun", "ts-node"]
+        .iter()
+        .any(|name| directive.contains(name))
+    {
+        Some("JavaScript")
+    } else if directive.contains("ruby") {
+        Some("Ruby")
+    } else if directive.contains("perl") {
+        Some("Perl")
+    } else if directive.contains("bash") || directive.contains("/sh") {
+        Some("Shell")
+    } else {
+        None
     }
 }
 
 struct ManifestDetector;
 
 impl Detector for ManifestDetector {
-    fn detect(&self, file: &DiscoveredFile, root: &Path) -> Vec<Evidence> {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
+        let file = context.file;
         let name = file_name_lower(file);
-        if !matches!(
-            name.as_str(),
-            "package.json" | "cargo.toml" | "pyproject.toml" | "requirements.txt"
-        ) {
+        if !MANIFEST_NAMES.contains(&name.as_str()) {
             return Vec::new();
         }
-        let Some(text) = read_text(root, file) else {
-            return Vec::new();
-        };
 
         let (observation, confidence): (String, f32) = match name.as_str() {
-            "package.json" => match package_json_string_field(&text, "name")
+            "package.json" => match context
+                .text()
+                .and_then(|text| package_json_string_field(text, "name"))
                 .and_then(|value| manifest_label(&value))
             {
                 Some(package) => (format!("Detected npm package manifest for {package}"), 1.0),
                 None => ("Detected npm package manifest".to_string(), 0.9),
             },
-            "cargo.toml" => match toml_section_name(&text, &["package"])
+            "cargo.toml" => match context
+                .text()
+                .and_then(|text| toml_section_name(text, &["package"]))
                 .and_then(|value| manifest_label(&value))
             {
                 Some(package) => (
@@ -139,7 +355,9 @@ impl Detector for ManifestDetector {
                 ),
                 None => ("Detected Cargo package manifest".to_string(), 0.9),
             },
-            "pyproject.toml" => match toml_section_name(&text, &["project", "tool.poetry"])
+            "pyproject.toml" => match context
+                .text()
+                .and_then(|text| toml_section_name(text, &["project", "tool.poetry"]))
                 .and_then(|value| manifest_label(&value))
             {
                 Some(package) => (
@@ -149,7 +367,7 @@ impl Detector for ManifestDetector {
                 None => ("Detected Python project manifest".to_string(), 0.9),
             },
             "requirements.txt" => {
-                let count = requirements_count(&text);
+                let count = context.text().map(requirements_count).unwrap_or(0);
                 (
                     format!(
                         "Detected Python requirements manifest with {count} requirement entries"
@@ -157,6 +375,12 @@ impl Detector for ManifestDetector {
                     1.0,
                 )
             }
+            "go.mod" => ("Detected Go module manifest".to_string(), 1.0),
+            "pom.xml" => ("Detected Maven project manifest".to_string(), 1.0),
+            "composer.json" => ("Detected Composer package manifest".to_string(), 1.0),
+            "gemfile" => ("Detected Bundler dependency manifest".to_string(), 1.0),
+            "cmakelists.txt" => ("Detected CMake build manifest".to_string(), 1.0),
+            "makefile" => ("Detected Make build manifest".to_string(), 1.0),
             _ => return Vec::new(),
         };
 
@@ -172,7 +396,8 @@ impl Detector for ManifestDetector {
 struct DocsDetector;
 
 impl Detector for DocsDetector {
-    fn detect(&self, file: &DiscoveredFile, _root: &Path) -> Vec<Evidence> {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
+        let file = context.file;
         let name = file_name_lower(file);
         let first_segment = file.relative_path.split('/').next().unwrap_or("");
         let in_docs = first_segment.eq_ignore_ascii_case("docs");
@@ -197,20 +422,9 @@ impl Detector for DocsDetector {
 struct TestFileDetector;
 
 impl Detector for TestFileDetector {
-    fn detect(&self, file: &DiscoveredFile, _root: &Path) -> Vec<Evidence> {
-        let name = file_name_lower(file);
-        let segments: Vec<&str> = file.relative_path.split('/').collect();
-        let in_test_directory =
-            segments
-                .iter()
-                .take(segments.len().saturating_sub(1))
-                .any(|segment| {
-                    segment.eq_ignore_ascii_case("tests")
-                        || segment.eq_ignore_ascii_case("__tests__")
-                });
-        let named_test = name.contains(".test.") || name.contains(".spec.");
-
-        if !named_test && !in_test_directory {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
+        let file = context.file;
+        if !is_test_file(file) {
             return Vec::new();
         }
 
@@ -223,10 +437,32 @@ impl Detector for TestFileDetector {
     }
 }
 
+fn is_test_file(file: &DiscoveredFile) -> bool {
+    let name = file_name_lower(file);
+    let segments: Vec<&str> = file.relative_path.split('/').collect();
+    let in_test_directory = segments
+        .iter()
+        .take(segments.len().saturating_sub(1))
+        .any(|segment| {
+            segment.eq_ignore_ascii_case("tests")
+                || segment.eq_ignore_ascii_case("__tests__")
+                || segment.eq_ignore_ascii_case("test")
+        });
+    let named_test = name.contains(".test.")
+        || name.contains(".spec.")
+        || name.starts_with("test_")
+        || name.ends_with("_test.go")
+        || name.ends_with("_test.rs");
+
+    named_test || in_test_directory
+}
+
 struct EntrypointDetector;
 
 impl Detector for EntrypointDetector {
-    fn detect(&self, file: &DiscoveredFile, root: &Path) -> Vec<Evidence> {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
+        let file = context.file;
+        let root = context.root;
         let mut evidence = Vec::new();
         let relative = file.relative_path.as_str();
 
@@ -243,13 +479,13 @@ impl Detector for EntrypointDetector {
             return evidence;
         }
 
-        let Some(text) = read_text(root, file) else {
+        let Some(text) = context.text() else {
             return evidence;
         };
         let base = parent_relative(relative);
 
         for field in ["main", "module"] {
-            let Some(target) = package_json_string_field(&text, field) else {
+            let Some(target) = package_json_string_field(text, field) else {
                 continue;
             };
             let Some((target_relative, target_size)) =
@@ -277,8 +513,18 @@ impl Detector for EntrypointDetector {
 struct MarkerDetector;
 
 impl Detector for MarkerDetector {
-    fn detect(&self, file: &DiscoveredFile, root: &Path) -> Vec<Evidence> {
-        let Some(text) = read_text(root, file) else {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
+        let file = context.file;
+        // Marker text in assets, data dumps, lock files, and generated bundles
+        // is noise, not a maintenance signal.
+        if matches!(
+            context.kind,
+            FileKind::Binary | FileKind::Asset | FileKind::Data
+        ) || is_generated_text(file)
+        {
+            return Vec::new();
+        }
+        let Some(text) = context.text() else {
             return Vec::new();
         };
 
@@ -302,41 +548,86 @@ impl Detector for MarkerDetector {
     }
 }
 
+/// A generated or minified file is machine output; its markers are not
+/// actionable and it can carry many of them.
+fn is_generated_text(file: &DiscoveredFile) -> bool {
+    let name = file_name_lower(file);
+    name.contains(".min.")
+        || name.contains(".bundle.")
+        || name.contains(".generated.")
+        || name.ends_with(".map")
+        || name.ends_with(".lock")
+        || name == "package-lock.json"
+}
+
 struct SecretDetector;
 
 impl Detector for SecretDetector {
-    fn detect(&self, file: &DiscoveredFile, root: &Path) -> Vec<Evidence> {
+    fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
+        let file = context.file;
         let name = file_name_lower(file);
-        let is_key_file = name.ends_with(".pem") || name.ends_with(".key");
+        let is_key_file = name.ends_with(".pem")
+            || name.ends_with(".key")
+            || name.ends_with(".p12")
+            || name.ends_with(".pfx")
+            || matches!(
+                name.as_str(),
+                "id_rsa"
+                    | "id_ed25519"
+                    | "id_ecdsa"
+                    | ".npmrc"
+                    | ".pypirc"
+                    | ".netrc"
+                    | ".pgpass"
+                    | ".git-credentials"
+                    | ".htpasswd"
+                    | "credentials"
+                    | "secrets.yaml"
+                    | "secrets.yml"
+                    | "service-account.json"
+            );
         let is_env_file = name == ".env"
             || name.starts_with(".env.")
             || name.ends_with(".env")
             || name.contains(".env.");
 
-        if !is_key_file && !is_env_file {
-            return Vec::new();
-        }
-
         if is_key_file {
             return vec![secret_evidence(file, None)];
         }
 
-        let Some(text) = read_text(root, file) else {
-            return vec![secret_evidence(file, None)];
+        let Some(text) = context.text() else {
+            return if is_env_file {
+                vec![secret_evidence(file, None)]
+            } else {
+                Vec::new()
+            };
         };
 
+        // Generated and minified output repeats machine data and is not a
+        // place a developer stores a working credential.
+        if !is_env_file && is_generated_text(file) {
+            return Vec::new();
+        }
+
         let mut evidence = Vec::new();
-        for (index, line) in text.lines().take(MAX_EVIDENCE_PER_FILE + 1).enumerate() {
-            if !secret_assignment_regex().is_match(line) {
+        for (index, line) in text.lines().enumerate() {
+            let matches = (is_env_file && env_assignment_is_plausible(line))
+                || embedded_secret_regex().is_match(line)
+                || literal_secret_assignment(line)
+                || unquoted_secret_assignment(line);
+            if !matches {
                 continue;
             }
             let line_number = u32::try_from(index + 1).unwrap_or(u32::MAX);
             evidence.push(secret_evidence(file, Some(line_number)));
+            if evidence.len() >= MAX_EVIDENCE_PER_FILE {
+                break;
+            }
         }
 
-        if evidence.is_empty() {
+        if evidence.is_empty() && is_env_file {
             // A .env file is itself a credential-bearing artifact even when no
-            // line matches the generic assignment pattern.
+            // line matches a known pattern.
             evidence.push(secret_evidence(file, None));
         }
 
@@ -634,7 +925,20 @@ fn parent_relative(relative_path: &str) -> String {
 fn is_conventional_entrypoint(relative_path: &str) -> bool {
     matches!(
         relative_path,
-        "main.rs" | "src/main.rs" | "index.ts" | "src/index.ts" | "app.py" | "src/app.py"
+        "main.rs"
+            | "src/main.rs"
+            | "index.ts"
+            | "src/index.ts"
+            | "src/main.ts"
+            | "index.js"
+            | "src/index.js"
+            | "app.py"
+            | "src/app.py"
+            | "main.py"
+            | "src/main.py"
+            | "manage.py"
+            | "main.go"
+            | "cmd/main.go"
     )
 }
 
@@ -695,7 +999,7 @@ fn resolved_path(root: &Path, relative_path: &str) -> Option<PathBuf> {
     Some(root.join(relative))
 }
 
-fn package_json_string_field(text: &str, field: &str) -> Option<String> {
+pub(crate) fn package_json_string_field(text: &str, field: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim_start();
         let Some(rest) = trimmed.strip_prefix('"') else {
@@ -829,6 +1133,132 @@ fn secret_assignment_regex() -> &'static Regex {
         Regex::new(r"^\s*(?:export\s+)?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*\s*=")
             .expect("valid secret assignment regex")
     })
+}
+
+/// An `.env` line is only a line-level credential when its value is a
+/// plausible literal. The file itself remains credential-bearing even when
+/// every value is a placeholder, so the file-level fallback still applies.
+fn env_assignment_is_plausible(line: &str) -> bool {
+    if !secret_assignment_regex().is_match(line) {
+        return false;
+    }
+    let Some((_, value)) = line.split_once('=') else {
+        return false;
+    };
+    let value = value
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_matches(|character| character == '"' || character == '\'');
+    !value.is_empty() && is_plausible_secret_value(value)
+}
+
+/// High-signal credential shapes that are recognisable without an assignment.
+/// Every branch is a synthetic-testable prefix from a public provider format,
+/// not a guess at entropy.
+fn embedded_secret_regex() -> &'static Regex {
+    static EMBEDDED: OnceLock<Regex> = OnceLock::new();
+    EMBEDDED.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?:AKIA|ASIA)[0-9A-Z]{16}",
+            r"|gh[pousr]_[A-Za-z0-9]{20,}",
+            r"|github_pat_[A-Za-z0-9_]{20,}",
+            r"|xox[abprse]-[A-Za-z0-9-]{10,}",
+            r"|xapp-[A-Za-z0-9-]{10,}",
+            r"|(?:sk|rk)_live_[0-9A-Za-z]{16,}",
+            r"|AIza[0-9A-Za-z_-]{35}",
+            r"|GOCSPX-[A-Za-z0-9_-]{20,}",
+            r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
+            r"|npm_[A-Za-z0-9]{36}",
+            r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+            r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
+            r"|(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{30,}",
+            r"|(?i:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:@/\s]*:[^@\s/]+@"
+        ))
+        .expect("valid embedded secret regex")
+    })
+}
+
+/// A quoted literal assigned to a credential-like name. The value itself is
+/// never captured into evidence; it only decides whether the line is reported.
+fn literal_secret_assignment(line: &str) -> bool {
+    static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
+    let regex = ASSIGNMENT.get_or_init(|| {
+        Regex::new(concat!(
+            r#"(?i)(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?key"#,
+            r#"|client[_-]?secret|private[_-]?key)\s*[:=]\s*(?P<value>"[^"\r\n]{8,}"|'[^'\r\n]{8,}')"#
+        ))
+        .expect("valid literal secret regex")
+    });
+    let Some(captures) = regex.captures(line) else {
+        return false;
+    };
+    captures
+        .name("value")
+        .map(|value| {
+            is_plausible_secret_value(
+                value
+                    .as_str()
+                    .trim_matches(|character| character == '"' || character == '\''),
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Unquoted YAML/TOML/`.ini` style assignments, such as `db_password: hunter2`.
+/// Quoted values are handled by the literal matcher, which filters placeholders
+/// more precisely.
+fn unquoted_secret_assignment(line: &str) -> bool {
+    static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
+    let regex = ASSIGNMENT.get_or_init(|| {
+        Regex::new(concat!(
+            r#"(?i)^\s*(?:export\s+)?(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key"#,
+            r#"|secret|token|password|passwd|pwd|client[_-]?secret|private[_-]?key)\s*[:=]\s*(?P<value>[^\s#'"]+)"#
+        ))
+        .expect("valid unquoted secret regex")
+    });
+    let Some(captures) = regex.captures(line) else {
+        return false;
+    };
+    captures
+        .name("value")
+        .map(|value| is_plausible_secret_value(value.as_str().trim_end_matches([',', ';'])))
+        .unwrap_or(false)
+}
+
+/// Rejects interpolation, documentation placeholders, and trivial values so a
+/// template does not become an endless false positive. This is a noise filter,
+/// not the redaction boundary: the matched value never leaves this function.
+fn is_plausible_secret_value(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    const PLACEHOLDERS: &[&str] = &[
+        "${",
+        "{{",
+        "<",
+        "process.env",
+        "os.environ",
+        "changeme",
+        "placeholder",
+        "your_",
+        "your-",
+        "example",
+        "dummy",
+        "xxxx",
+        "redacted",
+        "****",
+    ];
+    if PLACEHOLDERS.iter().any(|marker| lower.contains(marker)) {
+        return false;
+    }
+    if matches!(value.chars().next(), Some('$' | '%' | '!')) {
+        return false;
+    }
+    value.chars().count() >= 12
+        || value.chars().any(|character| character.is_ascii_digit())
+        || value
+            .chars()
+            .any(|character| !character.is_ascii_alphanumeric())
 }
 
 /// Manifest names are repository-controlled. Only a short package-identifier
@@ -1117,6 +1547,183 @@ mod tests {
     }
 
     #[test]
+    fn embedded_provider_credentials_in_source_are_redacted() {
+        let content = concat!(
+            "const aws = \"AKIAIOSFODNN7EXAMPLE\";\n",
+            "const github = \"ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAA\";\n",
+            "const stripe = \"sk_live_BBBBBBBBBBBBBBBBBBBB\";\n",
+            "const jwt = \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlLWRlbW8\";\n",
+            "const db = \"postgres://demo_user:demo_password@db.example.invalid:5432/app\";\n",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+        );
+        let (root, file) = temp_source("src/config.ts", content);
+        let evidence = detect_all(&file, &root);
+        let secrets: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| item.rule_id == "secret.detect")
+            .collect();
+
+        assert_eq!(secrets.len(), 6, "{evidence:?}");
+        for line in 1..=6 {
+            assert!(
+                secrets.iter().any(|item| item.line_start == Some(line)),
+                "line {line} was not reported"
+            );
+        }
+        for secret in &secrets {
+            assert!(secret.redacted);
+            assert_eq!(secret.observation, SECRET_OBSERVATION);
+            let debug = format!("{secret:?}");
+            for fragment in [
+                "AKIAIOSFODNN7EXAMPLE",
+                "ghp_",
+                "sk_live_",
+                "eyJhbGci",
+                "demo_password",
+                "BEGIN OPENSSH",
+            ] {
+                assert!(!debug.contains(fragment), "leaked {fragment}");
+            }
+        }
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn literal_and_unquoted_assignments_are_reported_without_values() {
+        let content = concat!(
+            "const clientSecret = \"s3cr3tValue123\";\n",
+            "const apiKey = 'ab12cd34ef56';\n",
+            "db_password: hunter2\n",
+        );
+        let (root, file) = temp_source("src/settings.ts", content);
+        let evidence = detect_all(&file, &root);
+        let secrets: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| item.rule_id == "secret.detect")
+            .collect();
+
+        assert_eq!(secrets.len(), 3, "{evidence:?}");
+        let debug = format!("{evidence:?}");
+        assert!(!debug.contains("s3cr3tValue123"));
+        assert!(!debug.contains("ab12cd34ef56"));
+        assert!(!debug.contains("hunter2"));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn template_placeholders_are_not_reported_as_credentials() {
+        let content = concat!(
+            "const apiKey = \"${API_KEY}\";\n",
+            "const password = \"changeme\";\n",
+            "const token = \"your-token-here\";\n",
+            "const clientSecret = \"${process.env.SECRET}\";\n",
+            "password: changeme\n",
+        );
+        let (root, file) = temp_source("src/settings.ts", content);
+        let evidence = detect_all(&file, &root);
+
+        assert!(!evidence.iter().any(|item| item.rule_id == "secret.detect"));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn additional_provider_and_key_shapes_are_redacted() {
+        let content = concat!(
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\n",
+            "const slack = \"xapp-1-A1234567890-abcdefghij\";\n",
+            "const google = \"GOCSPX-abcdefghijklmnopqrstuvwxyz\";\n",
+            "const sendgrid = \"SG.abcdefghijklmnop.qrstuvwxyzabcdefghijklmn\";\n",
+            "AccountKey=abcdefghijklmnopqrstuvwxyz0123456789ABCDEF==\n",
+            "const cache = \"redis://:demo_password@cache.example.invalid:6379\";\n",
+        );
+        let (root, file) = temp_source("config/secrets.ts", content);
+        let evidence = detect_all(&file, &root);
+        let secrets: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| item.rule_id == "secret.detect")
+            .collect();
+
+        assert_eq!(secrets.len(), 6, "{evidence:?}");
+        for secret in &secrets {
+            assert_eq!(secret.observation, SECRET_OBSERVATION);
+        }
+        let debug = format!("{evidence:?}");
+        assert!(!debug.contains("xapp-"));
+        assert!(!debug.contains("GOCSPX-"));
+        assert!(!debug.contains("SG."));
+        assert!(!debug.contains("demo_password"));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn git_credential_store_is_a_key_file() {
+        let (root, file) = temp_source(
+            ".git-credentials",
+            "https://demo:demo_password@example.invalid\n",
+        );
+        let evidence = detect_all(&file, &root);
+        let secrets: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| item.rule_id == "secret.detect")
+            .collect();
+
+        assert_eq!(secrets.len(), 1, "{evidence:?}");
+        assert_eq!(secrets[0].line_start, None);
+        assert!(!format!("{evidence:?}").contains("demo_password"));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn env_placeholders_do_not_produce_line_level_credentials() {
+        let (root, file) = temp_source(
+            ".env",
+            "API_TOKEN=changeme\nPASSWORD=${PASSWORD}\nEMPTY_TOKEN=\n",
+        );
+        let evidence = detect_all(&file, &root);
+        let secrets: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| item.rule_id == "secret.detect")
+            .collect();
+
+        // The file remains credential-bearing, but no specific line is claimed.
+        assert_eq!(secrets.len(), 1, "{evidence:?}");
+        assert_eq!(secrets[0].line_start, None);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn secret_evidence_survives_the_per_file_cap() {
+        let root = std::env::temp_dir().join(format!("relic-secret-cap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("many.ts");
+        let mut content = "// TODO fix this\n".repeat(200);
+        content.push_str("const aws = \"AKIAIOSFODNN7EXAMPLE\";\n");
+        std::fs::write(&path, content).unwrap();
+        let file = DiscoveredFile {
+            relative_path: "many.ts".to_string(),
+            size_bytes: std::fs::metadata(&path).unwrap().len(),
+            is_symlink: false,
+            is_binary: false,
+        };
+
+        let (evidence, truncated) = detect_all_bounded(&file, &root);
+        assert!(truncated);
+        assert_eq!(evidence.len(), MAX_EVIDENCE_PER_FILE);
+        assert!(
+            evidence.iter().any(|item| item.rule_id == "secret.detect"),
+            "credential evidence was dropped by the cap"
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn per_file_evidence_is_capped() {
         let root = std::env::temp_dir().join(format!("relic-evidence-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1375,5 +1982,133 @@ mod tests {
             );
         }
         assert!(!rule_ids.iter().any(|rule| rule.as_str() == "git.activity"));
+    }
+
+    fn temp_source(relative: &str, content: &str) -> (PathBuf, DiscoveredFile) {
+        let root = std::env::temp_dir().join(format!("relic-file-{}", uuid::Uuid::new_v4()));
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        let file = DiscoveredFile {
+            relative_path: relative.replace('\\', "/"),
+            size_bytes: std::fs::metadata(&path).unwrap().len(),
+            is_symlink: false,
+            is_binary: false,
+        };
+        (root, file)
+    }
+
+    #[test]
+    fn language_detection_covers_non_javascript_stacks() {
+        for (relative, expected) in [
+            ("src/main.go", "Go"),
+            ("src/lib.rs", "Rust"),
+            ("src/app.py", "Python"),
+            ("src/App.vue", "Vue"),
+            ("src/util.c", "C"),
+        ] {
+            let (root, file) = temp_source(relative, "let value = 1;\n");
+            let evidence = detect_all(&file, &root);
+            let language = evidence_with_rule(&evidence, "language.detect");
+            assert!(
+                language
+                    .observation
+                    .starts_with(&format!("Detected {expected} ")),
+                "{relative}: {}",
+                language.observation
+            );
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn extensionless_scripts_are_classified_from_their_interpreter() {
+        let (root, file) = temp_source("bin/tool", "#!/usr/bin/env python3\nprint(1)\n");
+        let evidence = detect_all(&file, &root);
+        let language = evidence_with_rule(&evidence, "language.detect");
+        assert_eq!(
+            language.observation,
+            "Detected Python from interpreter directive"
+        );
+        assert_eq!(language.confidence, 0.9);
+        std::fs::remove_dir_all(&root).ok();
+
+        let (root, file) = temp_source("bin/run", "#!/bin/bash\nset -e\n");
+        let evidence = detect_all(&file, &root);
+        let language = evidence_with_rule(&evidence, "language.detect");
+        assert_eq!(
+            language.observation,
+            "Detected Shell from interpreter directive"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn generated_and_data_files_do_not_emit_marker_evidence() {
+        for relative in [
+            "public/vendor.min.js",
+            "package-lock.json",
+            "data/config.json",
+        ] {
+            let (root, file) = temp_source(relative, "// TODO remove this\n");
+            let evidence = detect_all(&file, &root);
+            assert!(
+                evidence.iter().all(|item| item.rule_id != "marker.detect"),
+                "{relative} produced marker evidence"
+            );
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        let (root, file) = temp_source("src/client.ts", "// TODO remove this\n");
+        let evidence = detect_all(&file, &root);
+        assert!(evidence.iter().any(|item| item.rule_id == "marker.detect"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn binary_and_asset_files_emit_no_text_evidence() {
+        for relative in ["assets/logo.png", "assets/font.woff2"] {
+            let (root, mut file) = temp_source(relative, "// TODO not text\n");
+            file.is_binary = true;
+            let evidence = detect_all(&file, &root);
+            assert!(evidence.is_empty(), "{relative} produced {evidence:?}");
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn well_known_credential_file_names_are_redacted() {
+        for relative in ["id_rsa", ".npmrc", "secrets.yaml", "deploy.p12"] {
+            let (root, file) = temp_source(relative, "value = unit_test_value\n");
+            let evidence = detect_all(&file, &root);
+            let secret = evidence_with_rule(&evidence, "secret.detect");
+            assert!(secret.redacted, "{relative} was not redacted");
+            assert_eq!(
+                secret.observation,
+                "Potential credential detected [REDACTED]"
+            );
+            assert!(!secret.observation.contains("unit_test_value"));
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        let (root, file) = temp_source("id_rsa.pub", "ssh-rsa AAAA\n");
+        let evidence = detect_all(&file, &root);
+        assert!(!evidence.iter().any(|item| item.rule_id == "secret.detect"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn additional_manifest_names_are_recognized_without_reading_content() {
+        for (relative, expected) in [
+            ("go.mod", "Detected Go module manifest"),
+            ("pom.xml", "Detected Maven project manifest"),
+            ("Makefile", "Detected Make build manifest"),
+        ] {
+            let (root, file) = temp_source(relative, "module example\n");
+            let evidence = detect_all(&file, &root);
+            let manifest = evidence_with_rule(&evidence, "manifest.detect");
+            assert_eq!(manifest.observation, expected);
+            std::fs::remove_dir_all(&root).ok();
+        }
     }
 }

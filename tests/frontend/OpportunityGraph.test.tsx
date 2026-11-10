@@ -7,16 +7,16 @@ import { artifactFixture, opportunityId } from "./fixtures";
 describe("OpportunityGraph", () => {
   it("selects a graph node without using a generic graph canvas", () => {
     render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
     expect(screen.getByRole("img", { name: /opportunity graph/i })).toBeVisible();
-    expect(screen.getByText(/evidence id/i)).toBeVisible();
+    expect(screen.getByText(/select a node to inspect its evidence links/i)).toBeVisible();
     expect(document.querySelector("canvas")).toBeNull();
   });
 
   it("renders a keyboard-focusable button for every node", () => {
     render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
 
     for (const node of artifactFixture.graph.nodes) {
@@ -31,7 +31,7 @@ describe("OpportunityGraph", () => {
   it("shows a product node's evidence and opens its resurrection", () => {
     const onSelectOpportunity = vi.fn();
     render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={onSelectOpportunity} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={onSelectOpportunity} />
     );
 
     const product = screen.getByRole("button", {
@@ -42,8 +42,11 @@ describe("OpportunityGraph", () => {
     expect(product).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Hypothesis")).toBeVisible();
     expect(screen.getByText(/0\.50/)).toBeVisible();
-    expect(screen.getByText("Evidence id: evidence-manifest")).toBeVisible();
-    expect(screen.getByText("Evidence id: evidence-test")).toBeVisible();
+    expect(screen.getByText(/package\.json/)).toBeVisible();
+    expect(screen.getByText(/detected npm package manifest/i)).toBeVisible();
+    expect(screen.getByText(/src\/client\.test\.ts/)).toBeVisible();
+    expect(screen.queryByText(/evidence id/i)).toBeNull();
+    expect(screen.queryByText("evidence-manifest")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /open resurrection/i }));
     expect(onSelectOpportunity).toHaveBeenCalledWith(opportunityId);
@@ -51,14 +54,14 @@ describe("OpportunityGraph", () => {
 
   it("does not offer resurrection for a capability node", () => {
     render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
 
     fireEvent.click(
       screen.getByRole("button", { name: /relicclient, inferredinsight/i })
     );
 
-    expect(screen.getByText("Evidence id: evidence-test")).toBeVisible();
+    expect(screen.getByText(/test file detected/i)).toBeVisible();
     expect(
       screen.queryByRole("button", { name: /open resurrection/i })
     ).not.toBeInTheDocument();
@@ -66,7 +69,7 @@ describe("OpportunityGraph", () => {
 
   it("selects a node with the Enter key", () => {
     render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
 
     const problem = screen.getByRole("button", {
@@ -80,7 +83,7 @@ describe("OpportunityGraph", () => {
 
   it("shows a prompt until a node is selected", () => {
     render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
 
     expect(
@@ -90,7 +93,7 @@ describe("OpportunityGraph", () => {
 
   it("keeps the SVG presentational", () => {
     const { container } = render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
 
     const svg = container.querySelector("svg");
@@ -100,7 +103,7 @@ describe("OpportunityGraph", () => {
 
   it("draws one arrowheaded path for every edge", () => {
     const { container } = render(
-      <OpportunityGraph graph={artifactFixture.graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
 
     const paths = Array.from(container.querySelectorAll("path[data-edge-id]"));
@@ -130,7 +133,11 @@ describe("OpportunityGraph", () => {
     };
 
     const { container } = render(
-      <OpportunityGraph graph={graph} onSelectOpportunity={vi.fn()} />
+      <OpportunityGraph
+        graph={graph}
+        evidence={artifactFixture.evidence}
+        onSelectOpportunity={vi.fn()}
+      />
     );
 
     const svg = container.querySelector("svg");

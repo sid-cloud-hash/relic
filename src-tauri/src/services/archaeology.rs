@@ -4,23 +4,37 @@
 //! app-local SQLite store. Repository code, scripts, hooks, and network
 //! requests are never executed.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
 use uuid::Uuid;
 
-use crate::detectors::{detect_all_bounded, detect_git_activity};
-use crate::discovery::{discover_with_cancel, ScanCancellation, ScanError, ScanLimits};
-use crate::domain::model::{Artifact, ArtifactSummary, Evidence, ScanStatus};
+use crate::detectors::{detect_all_with_facts, detect_git_activity, FileFacts};
+use crate::discovery::{
+    discover_with_options, ScanCancellation, ScanError, ScanLimits, ScanOptions, ScanPhase,
+    ScanProgress,
+};
+use crate::domain::model::{
+    Artifact, ArtifactSummary, Dependency, Evidence, Finding, ProjectProfile, ScanStatus,
+};
 use crate::domain::rules;
 use crate::error::AppError;
-use crate::persistence::sqlite::SqliteStore;
+use crate::intelligence;
+use crate::persistence::sqlite::{SqliteStore, StoreError};
+use crate::services::preferences::{
+    load_preferences, save_preferences, validate_preferences, Preferences,
+};
 
 const INVALID_SOURCE: &str = "InvalidSource";
 const INACCESSIBLE_SOURCE: &str = "InaccessibleSource";
 const UNSUPPORTED_SOURCE: &str = "UnsupportedSource";
+const INVALID_OPTIONS: &str = "InvalidOptions";
 const STORAGE_FAILURE: &str = "StorageFailure";
 const SCAN_CANCELLED: &str = "ScanCancelled";
+const ANALYSIS_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Upper bound on evidence stored in one artifact. Per-file caps keep any one
 /// file small; this cap bounds a repository that spreads marker lines across
@@ -30,42 +44,101 @@ const MAX_EVIDENCE_PER_SCAN: usize = 5_000;
 const REDACTED_SECRET_OBSERVATION: &str = "Potential credential detected [REDACTED]";
 
 pub struct ArchaeologyService {
-    pub store: SqliteStore,
+    store: Mutex<SqliteStore>,
     pub limits: ScanLimits,
 }
 
 impl ArchaeologyService {
     pub fn new(store: SqliteStore, limits: ScanLimits) -> Self {
-        Self { store, limits }
+        Self {
+            store: Mutex::new(store),
+            limits,
+        }
+    }
+
+    /// Analysis runs without the store lock; only the final save and the
+    /// post-cancel cleanup hold it. Vault reads therefore never wait for a
+    /// scan to finish.
+    fn store(&self) -> Result<MutexGuard<'_, SqliteStore>, AppError> {
+        self.store.lock().map_err(|_| storage_failure())
     }
 
     pub fn scan_source(&self, root: PathBuf) -> Result<Artifact, AppError> {
-        self.scan_source_cancellable(root, None)
+        self.scan_source_with_options(root, &ScanOptions::default(), None, None)
     }
 
     /// Runs the pipeline, observing `cancelled` between files and around the
-    /// commit. A cancel that lands during the commit removes the just-written
-    /// artifact, so a cancelled scan never appears in the vault.
+    /// commit.
+    ///
+    /// Cancellation is cooperative. A cancel processed before the command
+    /// allocates its scan generation cannot stop that scan, and a cancel that
+    /// arrives after the post-commit check leaves the finished artifact in the
+    /// vault. The save, check, and cleanup share one store guard so no vault
+    /// read can observe the artifact between the save and its removal.
     pub fn scan_source_cancellable(
         &self,
         root: PathBuf,
-        cancelled: Option<&ScanCancellation<'_>>,
+        cancelled: Option<&ScanCancellation>,
     ) -> Result<Artifact, AppError> {
+        self.scan_source_with_options(root, &ScanOptions::default(), cancelled, None)
+    }
+
+    /// Runs the pipeline with user exclusions and an optional progress
+    /// observer. The callback receives counts only, never paths or file text.
+    pub fn scan_source_with_options(
+        &self,
+        root: PathBuf,
+        options: &ScanOptions,
+        cancelled: Option<&ScanCancellation>,
+        mut progress: Option<&mut dyn FnMut(ScanProgress)>,
+    ) -> Result<Artifact, AppError> {
+        let started = Instant::now();
         let source_name = validate_source(&root)?;
         check_cancelled(cancelled)?;
-        let discovery =
-            discover_with_cancel(&root, self.limits, cancelled).map_err(map_scan_error)?;
+        let discovery = {
+            // A forwarding closure keeps the reborrow of `progress` confined to
+            // the discovery call, so the same observer is available later.
+            let mut forward = |snapshot: ScanProgress| {
+                if let Some(callback) = progress.as_mut() {
+                    callback(snapshot);
+                }
+            };
+            discover_with_options(&root, self.limits, options, cancelled, Some(&mut forward))
+                .map_err(map_scan_error)?
+        };
 
+        let total_files = discovery.files.len();
         let mut truncated = discovery.partial;
         let mut evidence = Vec::new();
+        let mut facts: Vec<FileFacts> = Vec::new();
+        let mut analyzed_files = 0usize;
+        let mut analyzed_bytes = 0u64;
+        let mut last_progress = Instant::now();
+
+        emit_analysis_progress(
+            &mut progress,
+            discovery.stats.entries_seen,
+            analyzed_files,
+            analyzed_bytes,
+            total_files,
+            started.elapsed(),
+        );
+
         for file in &discovery.files {
             check_cancelled(cancelled)?;
             if evidence.len() >= MAX_EVIDENCE_PER_SCAN {
                 truncated = true;
                 break;
             }
-            let (items, file_truncated) = detect_all_bounded(file, &root);
+            let (items, file_truncated, file_facts) = detect_all_with_facts(file, &root);
             truncated |= file_truncated;
+            // A manifest can reference a file the user excluded (for example a
+            // package.json `main` target). Reporting it would surface a path the
+            // scan was told not to analyze.
+            let items: Vec<Evidence> = items
+                .into_iter()
+                .filter(|item| !options.excludes(&item.relative_path))
+                .collect();
             let remaining = MAX_EVIDENCE_PER_SCAN - evidence.len();
             if items.len() > remaining {
                 evidence.extend(items.into_iter().take(remaining));
@@ -73,10 +146,37 @@ impl ArchaeologyService {
                 break;
             }
             evidence.extend(items);
+            facts.push(file_facts);
+
+            analyzed_files += 1;
+            analyzed_bytes = analyzed_bytes.saturating_add(file.size_bytes);
+            if last_progress.elapsed() >= ANALYSIS_PROGRESS_INTERVAL {
+                emit_analysis_progress(
+                    &mut progress,
+                    discovery.stats.entries_seen,
+                    analyzed_files,
+                    analyzed_bytes,
+                    total_files,
+                    started.elapsed(),
+                );
+                last_progress = Instant::now();
+            }
         }
 
+        emit_analysis_progress(
+            &mut progress,
+            discovery.stats.entries_seen,
+            analyzed_files,
+            analyzed_bytes,
+            total_files,
+            started.elapsed(),
+        );
+
         check_cancelled(cancelled)?;
-        let git_evidence = detect_git_activity(&root);
+        let git_evidence: Vec<Evidence> = detect_git_activity(&root)
+            .into_iter()
+            .filter(|item| !options.excludes(&item.relative_path))
+            .collect();
         let remaining = MAX_EVIDENCE_PER_SCAN.saturating_sub(evidence.len());
         if git_evidence.len() > remaining {
             evidence.extend(git_evidence.into_iter().take(remaining));
@@ -84,6 +184,28 @@ impl ArchaeologyService {
         } else {
             evidence.extend(git_evidence);
         }
+
+        let analysis = intelligence::analyse(&facts);
+        let remaining = MAX_EVIDENCE_PER_SCAN.saturating_sub(evidence.len());
+        let mut analysis_evidence: Vec<Evidence> = analysis
+            .evidence
+            .into_iter()
+            .filter(|item| !options.excludes(&item.relative_path))
+            .collect();
+        if analysis_evidence.len() > remaining {
+            analysis_evidence.truncate(remaining);
+            truncated = true;
+        }
+        // Analysis findings were reconciled against its own evidence list; a
+        // scan-level truncation may have dropped rows again, so reconcile once
+        // more. `SqliteStore` rejects findings that point at missing rows.
+        let stored: HashSet<Uuid> = analysis_evidence.iter().map(|item| item.id).collect();
+        let analysis_findings: Vec<Finding> = analysis
+            .findings
+            .into_iter()
+            .filter(|finding| finding.evidence_ids.iter().all(|id| stored.contains(id)))
+            .collect();
+        evidence.extend(analysis_evidence);
 
         let status = if discovery.files.is_empty() && !truncated {
             ScanStatus::Empty
@@ -93,14 +215,23 @@ impl ArchaeologyService {
             ScanStatus::Complete
         };
 
-        let artifact = assemble_artifact(source_name, status, evidence, false);
+        let artifact = assemble_artifact(
+            source_name,
+            status,
+            evidence,
+            analysis_findings,
+            analysis.dependencies,
+            analysis.profile,
+            false,
+        );
 
         check_cancelled(cancelled)?;
-        self.store
+        let store = self.store()?;
+        store
             .save_artifact(&artifact)
             .map_err(|_| storage_failure())?;
         if cancelled.is_some_and(ScanCancellation::is_cancelled) {
-            self.store
+            store
                 .delete_artifact(&artifact.id)
                 .map_err(|_| storage_failure())?;
             return Err(cancelled_error());
@@ -109,13 +240,42 @@ impl ArchaeologyService {
     }
 
     pub fn get_artifact(&self, id: Uuid) -> Result<Option<Artifact>, AppError> {
-        self.store.get_artifact(&id).map_err(|_| storage_failure())
+        self.store()?
+            .get_artifact(&id)
+            .map_err(|_| storage_failure())
     }
 
     pub fn list_artifact_summaries(&self) -> Result<Vec<ArtifactSummary>, AppError> {
-        self.store
+        self.store()?
             .list_artifact_summaries()
             .map_err(|_| storage_failure())
+    }
+
+    /// Removes one artifact and its source row. The inspected folder is not
+    /// modified: RE.LIC only ever read from it.
+    pub fn delete_artifact(&self, id: Uuid) -> Result<(), AppError> {
+        match self.store()?.delete_artifact(&id) {
+            Ok(()) => Ok(()),
+            Err(StoreError::NotFound) => Err(AppError::new(
+                "NotFound",
+                "That artifact is no longer in the local vault.",
+            )),
+            Err(_) => Err(storage_failure()),
+        }
+    }
+
+    pub fn get_preferences(&self) -> Result<Preferences, AppError> {
+        let store = self.store()?;
+        load_preferences(&store)
+            .map_err(|_| AppError::new("StorageFailure", "Preferences could not be read."))
+    }
+
+    pub fn save_preferences(&self, preferences: &Preferences) -> Result<(), AppError> {
+        validate_preferences(preferences)
+            .map_err(|message| AppError::new("InvalidPreferences", &message))?;
+        let store = self.store()?;
+        save_preferences(&store, preferences)
+            .map_err(|_| AppError::new("StorageFailure", "Preferences could not be saved."))
     }
 
     /// Built-in demonstration artifact. Performs no filesystem or database I/O
@@ -125,6 +285,9 @@ impl ArchaeologyService {
             "Demo Notes CLI".to_string(),
             ScanStatus::Complete,
             demo_evidence(),
+            Vec::new(),
+            Vec::new(),
+            None,
             true,
         )
     }
@@ -161,7 +324,8 @@ fn validate_source(root: &Path) -> Result<String, AppError> {
         ));
     }
 
-    root.file_name()
+    let source_name = root
+        .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
         .map(str::to_string)
@@ -170,26 +334,64 @@ fn validate_source(root: &Path) -> Result<String, AppError> {
                 UNSUPPORTED_SOURCE,
                 "The selected folder cannot be used as a scan source.",
             )
-        })
+        })?;
+    if source_name.chars().count() > 255 || source_name.chars().any(char::is_control) {
+        return Err(AppError::new(
+            UNSUPPORTED_SOURCE,
+            "The selected folder name cannot be stored safely.",
+        ));
+    }
+    Ok(source_name)
 }
 
 fn map_scan_error(error: ScanError) -> AppError {
     match error {
-        ScanError::InvalidRoot => {
-            AppError::new(INVALID_SOURCE, "The selected folder is not valid.")
+        ScanError::RootNotAbsolute => AppError::new(
+            INVALID_SOURCE,
+            "The selected folder is not an absolute path.",
+        ),
+        ScanError::RootNotFound => {
+            AppError::new(INVALID_SOURCE, "The selected folder does not exist.")
         }
-        ScanError::InaccessibleRoot => AppError::new(
+        ScanError::RootInaccessible => AppError::new(
             INACCESSIBLE_SOURCE,
             "The selected folder could not be read.",
         ),
-        ScanError::NotADirectory => {
+        ScanError::RootNotDirectory => {
             AppError::new(UNSUPPORTED_SOURCE, "The selected source is not a folder.")
+        }
+        ScanError::RootIsLink => AppError::new(
+            UNSUPPORTED_SOURCE,
+            "A symbolic link cannot be selected as a scan source.",
+        ),
+        ScanError::InvalidOptions(_) => {
+            AppError::new(INVALID_OPTIONS, "The scan exclusions are not valid.")
         }
         ScanError::Cancelled => cancelled_error(),
     }
 }
 
-fn check_cancelled(cancelled: Option<&ScanCancellation<'_>>) -> Result<(), AppError> {
+fn emit_analysis_progress(
+    progress: &mut Option<&mut dyn FnMut(ScanProgress)>,
+    entries_seen: usize,
+    files_analyzed: usize,
+    bytes_analyzed: u64,
+    total_files: usize,
+    elapsed: Duration,
+) {
+    if let Some(callback) = progress.as_mut() {
+        callback(ScanProgress {
+            phase: ScanPhase::Analyzing,
+            entries_seen,
+            files_found: files_analyzed,
+            total_files,
+            bytes_found: bytes_analyzed,
+            elapsed,
+        });
+    }
+}
+
+fn check_cancelled(cancelled: Option<&ScanCancellation>) -> Result<(), AppError> {
     if cancelled.is_some_and(ScanCancellation::is_cancelled) {
         return Err(cancelled_error());
     }
@@ -207,14 +409,29 @@ fn storage_failure() -> AppError {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assemble_artifact(
     source_name: String,
     status: ScanStatus,
     evidence: Vec<Evidence>,
+    analysis_findings: Vec<Finding>,
+    dependencies: Vec<Dependency>,
+    profile: Option<ProjectProfile>,
     demo: bool,
 ) -> Artifact {
     let capabilities = rules::derive_capabilities(&evidence);
-    let findings = rules::derive_findings(&evidence);
+    let mut findings = rules::derive_findings(&evidence);
+    findings.extend(analysis_findings);
+    // The report is prioritised: impact first, then how well the claim is
+    // supported. Sorting here keeps every projection (DTO, export, tests)
+    // consistent.
+    findings.sort_by(|left, right| {
+        right
+            .severity
+            .rank()
+            .cmp(&left.severity.rank())
+            .then_with(|| right.confidence.total_cmp(&left.confidence))
+    });
     let opportunities = rules::derive_opportunities(&capabilities, &evidence);
     let graph = rules::build_opportunity_graph(&capabilities, &findings, &opportunities);
     let resurrections = opportunities
@@ -233,6 +450,8 @@ fn assemble_artifact(
         opportunities,
         graph,
         resurrections,
+        dependencies,
+        profile,
         demo,
     }
 }

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 
 use relic::commands::ArtifactDto;
-use relic::discovery::{ScanCancellation, ScanLimits};
-use relic::domain::model::ScanStatus;
+use relic::discovery::{ScanCancellation, ScanLimits, ScanOptions, ScanPhase};
+use relic::domain::model::{ClaimType, ScanStatus};
 use relic::persistence::sqlite::SqliteStore;
 use relic::services::archaeology::ArchaeologyService;
 use uuid::Uuid;
@@ -57,6 +57,63 @@ fn assert_evidence_links_exist(artifact: &relic::domain::model::Artifact) {
                 node.id
             );
         }
+    }
+}
+
+#[test]
+fn a_scan_produces_profile_and_dependency_intelligence_from_real_files() {
+    let service = test_service();
+    let artifact = service.scan_source(fixture_root()).unwrap();
+
+    let profile = artifact.profile.as_ref().expect("measured profile");
+    assert_eq!(profile.primary_language, "TypeScript");
+    assert_eq!(profile.languages, 1);
+    assert_eq!(profile.code_files, 1);
+    assert_eq!(profile.test_files, 1);
+    assert_eq!(profile.documentation_files, 1);
+    assert_eq!(profile.manifest_files, 1);
+    assert_eq!(profile.entry_points, 1);
+    assert_eq!(profile.test_ratio, 0.5);
+
+    let ky = artifact
+        .dependencies
+        .iter()
+        .find(|dependency| dependency.name == "ky")
+        .expect("ky declaration");
+    assert!(ky.direct);
+    assert_eq!(ky.scope, "runtime");
+    assert_eq!(ky.version_req, "^1.2.0");
+    assert_eq!(ky.manifest_path, "package.json");
+    assert!(ky.line_start.is_some());
+    assert!(!artifact
+        .dependencies
+        .iter()
+        .any(|dependency| dependency.name == "react"));
+
+    let evidence_ids: BTreeSet<Uuid> = artifact.evidence.iter().map(|item| item.id).collect();
+    for finding in &artifact.findings {
+        assert!(!finding.evidence_ids.is_empty());
+        for id in &finding.evidence_ids {
+            assert!(
+                evidence_ids.contains(id),
+                "finding {} links missing evidence {id}",
+                finding.rule_id
+            );
+        }
+        assert!(
+            !finding.title.to_lowercase().contains("vulnerab"),
+            "a static scan must not claim a confirmed vulnerability"
+        );
+    }
+    assert!(artifact
+        .findings
+        .iter()
+        .any(|finding| finding.rule_id == "finding.architecture"
+            && finding.claim_type == ClaimType::ObservedFact));
+
+    for item in &artifact.evidence {
+        assert!(!item.relative_path.starts_with('/'));
+        assert!(!item.relative_path.contains(":\\"));
     }
 }
 
@@ -155,8 +212,8 @@ fn list_artifacts_returns_newest_first() {
 #[test]
 fn a_cancelled_scan_persists_nothing() {
     let service = test_service();
-    let cancelled_through = AtomicU64::new(1);
-    let cancellation = ScanCancellation::new(1, &cancelled_through);
+    let cancelled_through = std::sync::Arc::new(AtomicU64::new(1));
+    let cancellation = ScanCancellation::new(1, cancelled_through);
 
     let error = service
         .scan_source_cancellable(fixture_root(), Some(&cancellation))
@@ -169,14 +226,66 @@ fn a_cancelled_scan_persists_nothing() {
 #[test]
 fn a_scan_started_after_a_cancel_still_runs() {
     let service = test_service();
-    let cancelled_through = AtomicU64::new(1);
-    let later = ScanCancellation::new(2, &cancelled_through);
+    let cancelled_through = std::sync::Arc::new(AtomicU64::new(1));
+    let later = ScanCancellation::new(2, cancelled_through);
 
     let artifact = service
         .scan_source_cancellable(fixture_root(), Some(&later))
         .unwrap();
 
     assert_eq!(artifact.status, ScanStatus::Complete);
+}
+
+#[test]
+fn scan_exclusions_remove_matching_paths_without_marking_the_scan_partial() {
+    let service = test_service();
+    let options = ScanOptions::from_exclusions(vec!["src".to_string()]).unwrap();
+
+    let artifact = service
+        .scan_source_with_options(fixture_root(), &options, None, None)
+        .unwrap();
+
+    assert!(artifact
+        .evidence
+        .iter()
+        .all(|item| !item.relative_path.starts_with("src/")));
+    assert_ne!(artifact.status, ScanStatus::Partial);
+}
+
+#[test]
+fn scan_progress_is_path_free_and_reaches_the_discovered_total() {
+    let service = test_service();
+    let mut events = Vec::new();
+
+    let artifact = service
+        .scan_source_with_options(
+            fixture_root(),
+            &ScanOptions::default(),
+            None,
+            Some(&mut |progress| events.push(progress)),
+        )
+        .unwrap();
+
+    assert!(events
+        .iter()
+        .any(|event| event.phase == ScanPhase::Discovering));
+    assert!(events
+        .iter()
+        .any(|event| event.phase == ScanPhase::Analyzing));
+
+    let discovered = relic::discovery::discover(&fixture_root(), ScanLimits::for_test())
+        .unwrap()
+        .files
+        .len();
+    let final_event = events.last().expect("progress events");
+    assert_eq!(final_event.phase, ScanPhase::Analyzing);
+    assert_eq!(final_event.total_files, discovered);
+    assert_eq!(final_event.files_found, discovered);
+
+    let rendered = format!("{events:?}");
+    assert!(!rendered.contains("relic-mini-repo"));
+    assert!(!rendered.contains("src/"));
+    assert_ne!(artifact.status, ScanStatus::Empty);
 }
 
 #[test]

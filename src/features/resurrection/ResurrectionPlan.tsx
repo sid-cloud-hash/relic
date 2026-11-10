@@ -1,7 +1,8 @@
-import type { JSX, ReactNode } from "react";
-import type { ClaimType, ResurrectionDto } from "@/app/model";
+import { useMemo, type JSX, type ReactNode } from "react";
+import type { ClaimType, EvidenceDto, ResurrectionDto } from "@/app/model";
 import { ClaimBadge } from "@/components/ClaimBadge";
 import { DemoBadge } from "@/components/DemoBadge";
+import { buildEvidenceIndex, evidenceLocation } from "@/lib/evidence";
 
 function PlanSection({
   title,
@@ -25,13 +26,25 @@ function PlanSection({
 
 export function ResurrectionPlan({
   resurrection,
+  evidence,
   demo = false,
-  onBack
+  onBack,
+  onPrevious,
+  onNext,
+  previousLabel,
+  nextLabel
 }: {
   resurrection: ResurrectionDto;
+  evidence: EvidenceDto[];
   demo?: boolean;
   onBack: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
+  previousLabel?: string;
+  nextLabel?: string;
 }): JSX.Element {
+  const evidenceById = useMemo(() => buildEvidenceIndex(evidence), [evidence]);
+
   return (
     <article className="resurrection-plan">
       <header className="plan-header">
@@ -45,9 +58,6 @@ export function ResurrectionPlan({
           <ClaimBadge claimType={resurrection.claimType} />
           <span>Confidence {resurrection.confidence.toFixed(2)}</span>
         </p>
-        {resurrection.narrative !== resurrection.valueProposition ? (
-          <p className="plan-narrative">{resurrection.narrative}</p>
-        ) : null}
       </header>
 
       <div className="plan-sections">
@@ -128,10 +138,23 @@ export function ResurrectionPlan({
           <p className="quiet-note">
             Every section above is traceable to these evidence items.
           </p>
-          <ul className="evidence-ids">
-            {resurrection.evidenceIds.map((evidenceId) => (
-              <li key={evidenceId}>Evidence id: {evidenceId}</li>
-            ))}
+          <ul className="plan-evidence-list">
+            {resurrection.evidenceIds.map((evidenceId) => {
+              const item = evidenceById.get(evidenceId);
+              if (!item) {
+                return (
+                  <li key={evidenceId} className="evidence-missing">
+                    Evidence unavailable
+                  </li>
+                );
+              }
+              return (
+                <li key={evidenceId}>
+                  <span className="evidence-path">{evidenceLocation(item)}</span>
+                  <span className="plan-evidence-observation">{item.observation}</span>
+                </li>
+              );
+            })}
           </ul>
         </PlanSection>
       </div>
@@ -140,6 +163,21 @@ export function ResurrectionPlan({
         <button type="button" className="button" onClick={onBack}>
           Back to report
         </button>
+        {onPrevious ? (
+          <button
+            type="button"
+            className="button"
+            onClick={onPrevious}
+            title={previousLabel}
+          >
+            Previous plan
+          </button>
+        ) : null}
+        {onNext ? (
+          <button type="button" className="button" onClick={onNext} title={nextLabel}>
+            Next plan
+          </button>
+        ) : null}
       </footer>
     </article>
   );

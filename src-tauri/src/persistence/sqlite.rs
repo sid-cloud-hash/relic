@@ -4,26 +4,32 @@
 //! one transaction; link rows are position-ordered so evidence trails round-trip
 //! exactly. Only redacted observations ever reach the database.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::domain::model::{
-    Artifact, ArtifactSummary, Capability, ClaimType, Evidence, Finding, GraphEdge, GraphLayer,
-    GraphNode, Opportunity, OpportunityGraph, Resurrection, ScanStatus,
+    Artifact, ArtifactSummary, Capability, ClaimType, Dependency, Evidence, Finding, GraphEdge,
+    GraphLayer, GraphNode, Opportunity, OpportunityGraph, ProjectProfile, Resurrection, ScanStatus,
+    Severity,
 };
 
 const MIGRATION_SQL: &str = include_str!("../../migrations/0001_initial.sql");
+const MIGRATION_2_SQL: &str = include_str!("../../migrations/0002_indexes.sql");
+const MIGRATION_3_SQL: &str = include_str!("../../migrations/0003_intelligence.sql");
+const LATEST_SCHEMA_VERSION: i64 = 3;
 const REDACTED_SECRET_OBSERVATION: &str = "Potential credential detected [REDACTED]";
 
 #[derive(Debug)]
 pub enum StoreError {
     Database(String),
     InvalidArtifact(String),
+    NotFound,
 }
 
 impl fmt::Display for StoreError {
@@ -31,6 +37,7 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Database(message) => write!(f, "storage failure: {message}"),
             StoreError::InvalidArtifact(message) => write!(f, "invalid artifact: {message}"),
+            StoreError::NotFound => write!(f, "artifact not found"),
         }
     }
 }
@@ -53,10 +60,43 @@ pub struct SqliteStore {
     conn: Connection,
 }
 
+/// Owner-only access on Unix. Windows inherits the ACL of the per-user
+/// `AppData` directory, which already excludes other standard users, so no
+/// broader change is attempted there.
+fn restrict_database_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut sidecars = vec![path.to_path_buf()];
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            sidecars.push(std::path::PathBuf::from(sidecar));
+        }
+        for candidate in sidecars {
+            let Ok(metadata) = candidate.metadata() else {
+                continue;
+            };
+            let mut permissions = metadata.permissions();
+            permissions.set_mode(0o600);
+            let _ = std::fs::set_permissions(&candidate, permissions);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
-        Self::from_connection(conn)
+        let store = Self::from_connection(conn)?;
+        // Best effort: SQLite may create the WAL sidecars lazily, so this
+        // narrows the main file immediately and any sidecar already present.
+        restrict_database_permissions(path);
+        Ok(store)
     }
 
     pub fn in_memory() -> Result<Self, StoreError> {
@@ -64,14 +104,65 @@ impl SqliteStore {
         Self::from_connection(conn)
     }
 
+    pub fn get_preference(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM preference WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_preferences(&self, entries: &[(&str, &str)]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (key, value) in entries {
+            tx.execute(
+                "INSERT INTO preference (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn from_connection(mut conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version < 1 {
+        // A scan and a vault read can race for the write lock. Waiting briefly
+        // converts that contention into a short block instead of SQLITE_BUSY.
+        conn.busy_timeout(Duration::from_secs(5))?;
+        // WAL keeps readers from blocking the scan writer. An in-memory vault
+        // reports "memory", and a filesystem that cannot host WAL falls back to
+        // the existing journal, so this stays a performance preference rather
+        // than a condition for opening the vault.
+        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
+
+        let mut version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > LATEST_SCHEMA_VERSION {
+            return Err(StoreError::Database(format!(
+                "database schema version {version} is newer than this application supports"
+            )));
+        }
+        while version < LATEST_SCHEMA_VERSION {
+            let (next_version, migration) = match version {
+                0 => (1, MIGRATION_SQL),
+                1 => (2, MIGRATION_2_SQL),
+                2 => (3, MIGRATION_3_SQL),
+                _ => {
+                    return Err(StoreError::Database(format!(
+                        "no migration path from schema version {version}"
+                    )))
+                }
+            };
+            // Each step is its own transaction, so a failure part-way leaves the
+            // vault at the last version that committed and a retry resumes there.
             let tx = conn.transaction()?;
-            tx.execute_batch(MIGRATION_SQL)?;
-            tx.pragma_update(None, "user_version", 1)?;
+            tx.execute_batch(migration)?;
+            tx.pragma_update(None, "user_version", next_version)?;
             tx.commit()?;
+            version = next_version;
         }
         Ok(Self { conn })
     }
@@ -87,7 +178,11 @@ impl SqliteStore {
         self.validate_links(artifact)?;
 
         let already_exists: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM scan WHERE id = ?1)",
+            "SELECT EXISTS(
+                 SELECT 1 FROM scan WHERE id = ?1
+                 UNION ALL
+                 SELECT 1 FROM source WHERE id = ?1
+             )",
             params![artifact.id.to_string()],
             |row| row.get(0),
         )?;
@@ -145,8 +240,9 @@ impl SqliteStore {
         for (position, finding) in artifact.findings.iter().enumerate() {
             tx.execute(
                 "INSERT INTO finding (
-                    id, scan_id, position, title, description, claim_type, confidence, rule_id
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    id, scan_id, position, title, description, claim_type, confidence,
+                    severity, recommendation, rule_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     finding.id.to_string(),
                     artifact.id.to_string(),
@@ -155,6 +251,8 @@ impl SqliteStore {
                     finding.description,
                     finding.claim_type.as_str(),
                     f64::from(finding.confidence),
+                    finding.severity.as_str(),
+                    finding.recommendation,
                     finding.rule_id
                 ],
             )?;
@@ -339,6 +437,55 @@ impl SqliteStore {
             }
         }
 
+        for (position, dependency) in artifact.dependencies.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO dependency (
+                    id, scan_id, position, ecosystem, name, version_req,
+                    resolved_version, scope, direct, manifest_path, line_start
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    dependency.id.to_string(),
+                    artifact.id.to_string(),
+                    position as i64,
+                    dependency.ecosystem,
+                    dependency.name,
+                    dependency.version_req,
+                    dependency.resolved_version,
+                    dependency.scope,
+                    i64::from(dependency.direct),
+                    dependency.manifest_path,
+                    dependency.line_start.map(i64::from)
+                ],
+            )?;
+        }
+
+        if let Some(profile) = &artifact.profile {
+            tx.execute(
+                "INSERT INTO project_profile (
+                    scan_id, primary_language, languages, code_files, test_files,
+                    documentation_files, config_files, manifest_files, entry_points,
+                    total_lines, measured_code_files, truncated_files, test_ratio,
+                    generated_files
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    artifact.id.to_string(),
+                    profile.primary_language,
+                    i64::from(profile.languages),
+                    i64::from(profile.code_files),
+                    i64::from(profile.test_files),
+                    i64::from(profile.documentation_files),
+                    i64::from(profile.config_files),
+                    i64::from(profile.manifest_files),
+                    i64::from(profile.entry_points),
+                    i64::from(profile.total_lines),
+                    i64::from(profile.measured_code_files),
+                    i64::from(profile.truncated_files),
+                    f64::from(profile.test_ratio),
+                    i64::from(profile.generated_files)
+                ],
+            )?;
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -374,6 +521,8 @@ impl SqliteStore {
         let opportunities = self.load_opportunities(&scan_id)?;
         let resurrections = self.load_resurrections(&scan_id)?;
         let graph = self.load_graph(&scan_id)?;
+        let dependencies = self.load_dependencies(&scan_id)?;
+        let profile = self.load_profile(&scan_id)?;
 
         Ok(Some(Artifact {
             id: scan_id,
@@ -387,13 +536,17 @@ impl SqliteStore {
             opportunities,
             graph,
             resurrections,
+            dependencies,
+            profile,
             demo: demo != 0,
         }))
     }
 
     pub fn list_artifact_summaries(&self) -> Result<Vec<ArtifactSummary>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT s.id, src.name, s.completed_at, s.status
+            "SELECT s.id, src.name, s.completed_at, s.status,
+                    (SELECT COUNT(*) FROM finding f WHERE f.scan_id = s.id),
+                    (SELECT COUNT(*) FROM finding f WHERE f.scan_id = s.id AND f.severity = 'high')
              FROM scan s JOIN source src ON src.id = s.source_id
              ORDER BY s.completed_at DESC, s.rowid DESC",
         )?;
@@ -403,29 +556,40 @@ impl SqliteStore {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })?;
 
         let mut summaries = Vec::new();
         for row in rows {
-            let (id, source_name, scanned_at, status) = row?;
+            let (id, source_name, scanned_at, status, finding_count, high_severity_count) = row?;
             summaries.push(ArtifactSummary {
                 id: Uuid::parse_str(&id)?,
                 source_name,
                 scanned_at,
                 status: ScanStatus::from_storage(&status)
                     .ok_or_else(|| StoreError::Database("invalid scan status".to_string()))?,
+                finding_count: u32::try_from(finding_count)
+                    .map_err(|_| StoreError::Database("invalid finding count".to_string()))?,
+                high_severity_count: u32::try_from(high_severity_count)
+                    .map_err(|_| StoreError::Database("invalid finding count".to_string()))?,
             });
         }
         Ok(summaries)
     }
 
-    /// Removes one artifact and its source row. Used only to roll back a scan
-    /// whose commit completed at the same instant the user cancelled.
+    /// Removes one artifact and its source row. Used by the vault delete action
+    /// and to roll back a scan whose commit completed at the same instant the
+    /// user cancelled.
     pub fn delete_artifact(&self, id: &Uuid) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM scan WHERE id = ?1", params![id.to_string()])?;
-        tx.execute("DELETE FROM source WHERE id = ?1", params![id.to_string()])?;
+        let deleted = tx.execute("DELETE FROM source WHERE id = ?1", params![id.to_string()])?;
+        if deleted == 0 {
+            // Dropping the transaction rolls back the scan deletion.
+            return Err(StoreError::NotFound);
+        }
         tx.commit()?;
         Ok(())
     }
@@ -463,11 +627,29 @@ impl SqliteStore {
                 }
             }
         }
+        for dependency in &artifact.dependencies {
+            if !is_safe_relative_path(&dependency.manifest_path) {
+                return Err(StoreError::InvalidArtifact(
+                    "dependency manifest path must be a forward-slash relative path".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 
     fn validate_links(&self, artifact: &Artifact) -> Result<(), StoreError> {
         let evidence_ids: HashSet<Uuid> = artifact.evidence.iter().map(|item| item.id).collect();
+        let capability_ids: HashSet<Uuid> =
+            artifact.capabilities.iter().map(|item| item.id).collect();
+        let finding_ids: HashSet<Uuid> = artifact.findings.iter().map(|item| item.id).collect();
+        let opportunity_ids: HashSet<Uuid> =
+            artifact.opportunities.iter().map(|item| item.id).collect();
+        let node_ids: HashSet<&str> = artifact
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect();
 
         for capability in &artifact.capabilities {
             if capability.evidence_ids.is_empty() {
@@ -492,15 +674,44 @@ impl SqliteStore {
                 ));
             }
             ensure_links_exist(&evidence_ids, &opportunity.evidence_ids)?;
+            ensure_links_exist(&capability_ids, &opportunity.capability_ids)?;
         }
         for node in &artifact.graph.nodes {
+            if node.evidence_ids.is_empty() {
+                return Err(StoreError::InvalidArtifact(
+                    "graph node has no evidence links".to_string(),
+                ));
+            }
             ensure_links_exist(&evidence_ids, &node.evidence_ids)?;
         }
         for edge in &artifact.graph.edges {
+            if edge.evidence_ids.is_empty() {
+                return Err(StoreError::InvalidArtifact(
+                    "graph edge has no evidence links".to_string(),
+                ));
+            }
+            if !node_ids.contains(edge.from.as_str()) || !node_ids.contains(edge.to.as_str()) {
+                return Err(StoreError::InvalidArtifact(
+                    "graph edge references a node that is not in the artifact".to_string(),
+                ));
+            }
             ensure_links_exist(&evidence_ids, &edge.evidence_ids)?;
         }
         for resurrection in &artifact.resurrections {
+            if resurrection.evidence_ids.is_empty() {
+                return Err(StoreError::InvalidArtifact(
+                    "resurrection has no evidence links".to_string(),
+                ));
+            }
+            if !opportunity_ids.contains(&resurrection.opportunity_id) {
+                return Err(StoreError::InvalidArtifact(
+                    "resurrection references an opportunity that is not in the artifact"
+                        .to_string(),
+                ));
+            }
             ensure_links_exist(&evidence_ids, &resurrection.evidence_ids)?;
+            ensure_links_exist(&capability_ids, &resurrection.capability_ids)?;
+            ensure_links_exist(&finding_ids, &resurrection.finding_ids)?;
         }
         Ok(())
     }
@@ -558,7 +769,8 @@ impl SqliteStore {
 
     fn load_findings(&self, scan_id: &Uuid) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, title, description, claim_type, confidence, rule_id
+            "SELECT id, title, description, claim_type, confidence, rule_id,
+                    severity, recommendation
              FROM finding WHERE scan_id = ?1 ORDER BY position",
         )?;
         let rows = statement.query_map(params![scan_id.to_string()], |row| {
@@ -569,29 +781,116 @@ impl SqliteStore {
                 row.get::<_, String>(3)?,
                 row.get::<_, f64>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
             ))
         })?;
 
+        let mut links = self.load_link_map(
+            "finding_evidence",
+            "finding",
+            "finding_id",
+            "evidence_id",
+            scan_id,
+        )?;
+
         let mut findings = Vec::new();
         for row in rows {
-            let (id, title, description, claim_type, confidence, rule_id) = row?;
+            let (id, title, description, claim_type, confidence, rule_id, severity, recommendation) =
+                row?;
             let id = Uuid::parse_str(&id)?;
             findings.push(Finding {
+                evidence_ids: links.remove(&id.to_string()).unwrap_or_default(),
                 id,
                 title,
                 description,
                 claim_type: parse_claim_type(&claim_type)?,
                 confidence: confidence as f32,
-                evidence_ids: self.load_link_ids(
-                    "finding_evidence",
-                    "finding_id",
-                    &id,
-                    "evidence_id",
-                )?,
+                severity: Severity::from_storage(&severity).unwrap_or_default(),
+                recommendation,
                 rule_id,
             });
         }
         Ok(findings)
+    }
+
+    fn load_dependencies(&self, scan_id: &Uuid) -> Result<Vec<Dependency>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, ecosystem, name, version_req, resolved_version, scope,
+                    direct, manifest_path, line_start
+             FROM dependency WHERE scan_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement.query_map(params![scan_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+            ))
+        })?;
+
+        let mut dependencies = Vec::new();
+        for row in rows {
+            let (
+                id,
+                ecosystem,
+                name,
+                version_req,
+                resolved_version,
+                scope,
+                direct,
+                manifest_path,
+                line_start,
+            ) = row?;
+            dependencies.push(Dependency {
+                id: Uuid::parse_str(&id)?,
+                ecosystem,
+                name,
+                version_req,
+                resolved_version,
+                scope,
+                direct: direct != 0,
+                manifest_path,
+                line_start: line_start.map(|value| value as u32),
+            });
+        }
+        Ok(dependencies)
+    }
+
+    fn load_profile(&self, scan_id: &Uuid) -> Result<Option<ProjectProfile>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT primary_language, languages, code_files, test_files,
+                        documentation_files, config_files, manifest_files, entry_points,
+                        total_lines, measured_code_files, truncated_files, test_ratio,
+                        generated_files
+                 FROM project_profile WHERE scan_id = ?1",
+                params![scan_id.to_string()],
+                |row| {
+                    Ok(ProjectProfile {
+                        primary_language: row.get(0)?,
+                        languages: row.get::<_, i64>(1)? as u32,
+                        code_files: row.get::<_, i64>(2)? as u32,
+                        test_files: row.get::<_, i64>(3)? as u32,
+                        documentation_files: row.get::<_, i64>(4)? as u32,
+                        config_files: row.get::<_, i64>(5)? as u32,
+                        manifest_files: row.get::<_, i64>(6)? as u32,
+                        entry_points: row.get::<_, i64>(7)? as u32,
+                        total_lines: row.get::<_, i64>(8)? as u32,
+                        measured_code_files: row.get::<_, i64>(9)? as u32,
+                        truncated_files: row.get::<_, i64>(10)? as u32,
+                        test_ratio: row.get::<_, f64>(11)? as f32,
+                        generated_files: row.get::<_, i64>(12)? as u32,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StoreError::from)
     }
 
     fn load_capabilities(&self, scan_id: &Uuid) -> Result<Vec<Capability>, StoreError> {
@@ -610,22 +909,25 @@ impl SqliteStore {
             ))
         })?;
 
+        let mut links = self.load_link_map(
+            "capability_evidence",
+            "capability",
+            "capability_id",
+            "evidence_id",
+            scan_id,
+        )?;
+
         let mut capabilities = Vec::new();
         for row in rows {
             let (id, name, description, claim_type, confidence, rule_id) = row?;
             let id = Uuid::parse_str(&id)?;
             capabilities.push(Capability {
+                evidence_ids: links.remove(&id.to_string()).unwrap_or_default(),
                 id,
                 name,
                 description,
                 claim_type: parse_claim_type(&claim_type)?,
                 confidence: confidence as f32,
-                evidence_ids: self.load_link_ids(
-                    "capability_evidence",
-                    "capability_id",
-                    &id,
-                    "evidence_id",
-                )?,
                 rule_id,
             });
         }
@@ -649,28 +951,34 @@ impl SqliteStore {
             ))
         })?;
 
+        let mut capability_links = self.load_link_map(
+            "opportunity_capability",
+            "opportunity",
+            "opportunity_id",
+            "capability_id",
+            scan_id,
+        )?;
+        let mut evidence_links = self.load_link_map(
+            "opportunity_evidence",
+            "opportunity",
+            "opportunity_id",
+            "evidence_id",
+            scan_id,
+        )?;
+
         let mut opportunities = Vec::new();
         for row in rows {
             let (id, title, description, claim_type, confidence, status, rule_id) = row?;
             let id = Uuid::parse_str(&id)?;
+            let key = id.to_string();
             opportunities.push(Opportunity {
+                capability_ids: capability_links.remove(&key).unwrap_or_default(),
+                evidence_ids: evidence_links.remove(&key).unwrap_or_default(),
                 id,
                 title,
                 description,
                 claim_type: parse_claim_type(&claim_type)?,
                 confidence: confidence as f32,
-                capability_ids: self.load_link_ids(
-                    "opportunity_capability",
-                    "opportunity_id",
-                    &id,
-                    "capability_id",
-                )?,
-                evidence_ids: self.load_link_ids(
-                    "opportunity_evidence",
-                    "opportunity_id",
-                    &id,
-                    "evidence_id",
-                )?,
                 status,
                 rule_id,
             });
@@ -708,6 +1016,28 @@ impl SqliteStore {
             ))
         })?;
 
+        let mut finding_links = self.load_link_map(
+            "resurrection_finding",
+            "resurrection",
+            "resurrection_id",
+            "finding_id",
+            scan_id,
+        )?;
+        let mut capability_links = self.load_link_map(
+            "resurrection_capability",
+            "resurrection",
+            "resurrection_id",
+            "capability_id",
+            scan_id,
+        )?;
+        let mut evidence_links = self.load_link_map(
+            "resurrection_evidence",
+            "resurrection",
+            "resurrection_id",
+            "evidence_id",
+            scan_id,
+        )?;
+
         let mut resurrections = Vec::new();
         for row in rows {
             let (
@@ -730,7 +1060,11 @@ impl SqliteStore {
                 rule_id,
             ) = row?;
             let id = Uuid::parse_str(&id)?;
+            let key = id.to_string();
             resurrections.push(Resurrection {
+                finding_ids: finding_links.remove(&key).unwrap_or_default(),
+                capability_ids: capability_links.remove(&key).unwrap_or_default(),
+                evidence_ids: evidence_links.remove(&key).unwrap_or_default(),
                 id,
                 opportunity_id: Uuid::parse_str(&opportunity_id)?,
                 title,
@@ -747,24 +1081,6 @@ impl SqliteStore {
                 validation_experiment,
                 assumptions: split_list(&assumptions),
                 uncertainty: split_list(&uncertainty),
-                finding_ids: self.load_link_ids(
-                    "resurrection_finding",
-                    "resurrection_id",
-                    &id,
-                    "finding_id",
-                )?,
-                capability_ids: self.load_link_ids(
-                    "resurrection_capability",
-                    "resurrection_id",
-                    &id,
-                    "capability_id",
-                )?,
-                evidence_ids: self.load_link_ids(
-                    "resurrection_evidence",
-                    "resurrection_id",
-                    &id,
-                    "evidence_id",
-                )?,
                 rule_id,
             });
         }
@@ -793,10 +1109,13 @@ impl SqliteStore {
             nodes
         };
 
+        let mut node_evidence =
+            self.load_graph_evidence_map("graph_node_evidence", "node_id", scan_id)?;
+
         let mut nodes = Vec::new();
         for (id, layer, label, claim_type, confidence) in node_rows {
             nodes.push(GraphNode {
-                evidence_ids: self.load_graph_node_evidence(scan_id, &id)?,
+                evidence_ids: node_evidence.remove(&id).unwrap_or_default(),
                 id,
                 layer: GraphLayer::from_storage(&layer)
                     .ok_or_else(|| StoreError::Database("invalid graph layer".to_string()))?,
@@ -828,10 +1147,13 @@ impl SqliteStore {
             edges
         };
 
+        let mut edge_evidence =
+            self.load_graph_evidence_map("graph_edge_evidence", "edge_id", scan_id)?;
+
         let mut edges = Vec::new();
         for (id, from, to, relationship, claim_type, confidence) in edge_rows {
             edges.push(GraphEdge {
-                evidence_ids: self.load_graph_edge_evidence(scan_id, &id)?,
+                evidence_ids: edge_evidence.remove(&id).unwrap_or_default(),
                 id,
                 from,
                 to,
@@ -844,63 +1166,58 @@ impl SqliteStore {
         Ok(OpportunityGraph { nodes, edges })
     }
 
-    fn load_graph_node_evidence(
+    /// Reads every link row for one scan in a single query and groups it by
+    /// parent. This replaces a per-parent query so a scan with many findings,
+    /// capabilities, or opportunities costs a constant number of statements.
+    fn load_link_map(
         &self,
+        table: &'static str,
+        parent_table: &'static str,
+        parent_column: &'static str,
+        child_column: &'static str,
         scan_id: &Uuid,
-        node_id: &str,
-    ) -> Result<Vec<Uuid>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT evidence_id FROM graph_node_evidence
-             WHERE scan_id = ?1 AND node_id = ?2 ORDER BY position",
-        )?;
-        let rows = statement.query_map(params![scan_id.to_string(), node_id], |row| {
-            row.get::<_, String>(0)
-        })?;
-        let mut ids = Vec::new();
-        for row in rows {
-            ids.push(Uuid::parse_str(&row?)?);
-        }
-        Ok(ids)
+    ) -> Result<HashMap<String, Vec<Uuid>>, StoreError> {
+        let sql = format!(
+            "SELECT link.{parent_column}, link.{child_column}
+             FROM {table} link
+             JOIN {parent_table} parent ON parent.id = link.{parent_column}
+             WHERE parent.scan_id = ?1
+             ORDER BY link.{parent_column}, link.position"
+        );
+        self.collect_link_rows(&sql, scan_id)
     }
 
-    fn load_graph_edge_evidence(
-        &self,
-        scan_id: &Uuid,
-        edge_id: &str,
-    ) -> Result<Vec<Uuid>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT evidence_id FROM graph_edge_evidence
-             WHERE scan_id = ?1 AND edge_id = ?2 ORDER BY position",
-        )?;
-        let rows = statement.query_map(params![scan_id.to_string(), edge_id], |row| {
-            row.get::<_, String>(0)
-        })?;
-        let mut ids = Vec::new();
-        for row in rows {
-            ids.push(Uuid::parse_str(&row?)?);
-        }
-        Ok(ids)
-    }
-
-    fn load_link_ids(
+    fn load_graph_evidence_map(
         &self,
         table: &'static str,
         parent_column: &'static str,
-        parent_id: &Uuid,
-        child_column: &'static str,
-    ) -> Result<Vec<Uuid>, StoreError> {
+        scan_id: &Uuid,
+    ) -> Result<HashMap<String, Vec<Uuid>>, StoreError> {
         let sql = format!(
-            "SELECT {child_column} FROM {table} WHERE {parent_column} = ?1 ORDER BY position"
+            "SELECT {parent_column}, evidence_id FROM {table}
+             WHERE scan_id = ?1 ORDER BY {parent_column}, position"
         );
-        let mut statement = self.conn.prepare(&sql)?;
-        let rows = statement.query_map(params![parent_id.to_string()], |row| {
-            row.get::<_, String>(0)
+        self.collect_link_rows(&sql, scan_id)
+    }
+
+    fn collect_link_rows(
+        &self,
+        sql: &str,
+        scan_id: &Uuid,
+    ) -> Result<HashMap<String, Vec<Uuid>>, StoreError> {
+        let mut statement = self.conn.prepare(sql)?;
+        let rows = statement.query_map(params![scan_id.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut ids = Vec::new();
+        let mut links: HashMap<String, Vec<Uuid>> = HashMap::new();
         for row in rows {
-            ids.push(Uuid::parse_str(&row?)?);
+            let (parent_id, child_id) = row?;
+            links
+                .entry(parent_id)
+                .or_default()
+                .push(Uuid::parse_str(&child_id)?);
         }
-        Ok(ids)
+        Ok(links)
     }
 
     #[cfg(test)]
@@ -919,7 +1236,9 @@ fn is_credential_category(category: &str) -> bool {
 
 fn is_safe_relative_path(value: &str) -> bool {
     !value.is_empty()
+        && value.chars().count() <= 4096
         && !value.contains('\\')
+        && !value.chars().any(char::is_control)
         && Path::new(value).components().all(|component| {
             matches!(
                 component,
@@ -930,8 +1249,10 @@ fn is_safe_relative_path(value: &str) -> bool {
 
 fn is_safe_source_name(value: &str) -> bool {
     !value.is_empty()
+        && value.chars().count() <= 255
         && !value.contains('\\')
         && !value.contains('/')
+        && !value.chars().any(char::is_control)
         && value != ".."
         && value != "."
 }
@@ -1023,6 +1344,106 @@ mod tests {
             "Potential credential detected [REDACTED]"
         );
         assert!(!saved.evidence[0].observation.contains("unit_test_value"));
+    }
+
+    #[test]
+    fn rejects_a_database_from_a_newer_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", LATEST_SCHEMA_VERSION + 1)
+            .unwrap();
+
+        let result = SqliteStore::from_connection(conn);
+        assert!(matches!(result, Err(StoreError::Database(_))));
+    }
+
+    fn temp_vault_path() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("relic-vault-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("relic.sqlite3")
+    }
+
+    #[test]
+    fn upgrading_a_version_one_vault_keeps_its_rows_and_adds_indexes() {
+        let path = temp_vault_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATION_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO source (id, name, created_at) VALUES ('legacy', 'legacy-repo', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO scan (id, source_id, status, completed_at, demo)
+                 VALUES ('legacy', 'legacy', 'complete', '2026-01-01T00:00:00Z', 0)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let store = SqliteStore::open(&path).unwrap();
+        let version: i64 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, LATEST_SCHEMA_VERSION);
+        assert_eq!(store.count_rows("source").unwrap(), 1);
+        assert_eq!(store.count_rows("scan").unwrap(), 1);
+        let index: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'idx_finding_evidence_evidence'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+        drop(store);
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn artifacts_survive_reopening_a_file_backed_vault() {
+        let path = temp_vault_path();
+        let artifact = Artifact::for_test_with_redacted_secret();
+        {
+            let store = SqliteStore::open(&path).unwrap();
+            store.save_artifact(&artifact).unwrap();
+        }
+
+        let store = SqliteStore::open(&path).unwrap();
+        let saved = store.get_artifact(&artifact.id).unwrap().unwrap();
+        assert_eq!(saved.source_name, artifact.source_name);
+        assert_eq!(saved.evidence.len(), artifact.evidence.len());
+        assert_eq!(
+            saved.resurrections[0].evidence_ids,
+            artifact.resurrections[0].evidence_ids
+        );
+        drop(store);
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn rejects_a_reused_id_even_when_only_the_source_row_exists() {
+        let store = SqliteStore::in_memory().unwrap();
+        let artifact = Artifact::for_test_with_redacted_secret();
+        store
+            .conn
+            .execute(
+                "INSERT INTO source (id, name, created_at) VALUES (?1, 'orphan', '2026-01-01T00:00:00Z')",
+                params![artifact.id.to_string()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.save_artifact(&artifact),
+            Err(StoreError::InvalidArtifact(_))
+        ));
+        assert_eq!(store.count_rows("scan").unwrap(), 0);
     }
 
     #[test]
@@ -1228,6 +1649,15 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_unknown_artifact_reports_not_found() {
+        let store = SqliteStore::in_memory().unwrap();
+        assert!(matches!(
+            store.delete_artifact(&Uuid::new_v4()),
+            Err(StoreError::NotFound)
+        ));
+    }
+
+    #[test]
     fn list_artifacts_returns_newest_first() {
         let store = SqliteStore::in_memory().unwrap();
 
@@ -1245,6 +1675,20 @@ mod tests {
         assert_eq!(artifacts[1].id, older.id);
         assert_eq!(artifacts[0].source_name, newer.source_name);
         assert_eq!(artifacts[0].status, ScanStatus::Complete);
+        assert_eq!(artifacts[0].finding_count, 1);
+        assert_eq!(artifacts[0].high_severity_count, 0);
+    }
+
+    #[test]
+    fn list_artifact_summaries_reports_finding_counts() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut artifact = Artifact::for_test_with_redacted_secret();
+        artifact.findings[0].severity = Severity::High;
+        store.save_artifact(&artifact).unwrap();
+
+        let summaries = store.list_artifact_summaries().unwrap();
+        assert_eq!(summaries[0].finding_count, 1);
+        assert_eq!(summaries[0].high_severity_count, 1);
     }
 
     #[test]
@@ -1253,14 +1697,24 @@ mod tests {
         let mut artifact = Artifact::for_test_with_redacted_secret();
         let evidence_id = artifact.evidence[0].id;
         artifact.graph = OpportunityGraph {
-            nodes: vec![GraphNode {
-                id: "repository".to_string(),
-                layer: GraphLayer::Repository,
-                label: "relic-mini-repo".to_string(),
-                claim_type: ClaimType::ObservedFact,
-                confidence: 1.0,
-                evidence_ids: vec![evidence_id],
-            }],
+            nodes: vec![
+                GraphNode {
+                    id: "repository".to_string(),
+                    layer: GraphLayer::Repository,
+                    label: "relic-mini-repo".to_string(),
+                    claim_type: ClaimType::ObservedFact,
+                    confidence: 1.0,
+                    evidence_ids: vec![evidence_id],
+                },
+                GraphNode {
+                    id: "capability:x".to_string(),
+                    layer: GraphLayer::Capability,
+                    label: "X".to_string(),
+                    claim_type: ClaimType::InferredInsight,
+                    confidence: 0.7,
+                    evidence_ids: vec![evidence_id],
+                },
+            ],
             edges: vec![GraphEdge {
                 id: "repository->capability:x".to_string(),
                 from: "repository".to_string(),
@@ -1275,7 +1729,7 @@ mod tests {
         store.save_artifact(&artifact).unwrap();
         let saved = store.get_artifact(&artifact.id).unwrap().unwrap();
 
-        assert_eq!(saved.graph.nodes.len(), 1);
+        assert_eq!(saved.graph.nodes.len(), 2);
         assert_eq!(saved.graph.nodes[0].evidence_ids, vec![evidence_id]);
         assert_eq!(saved.graph.edges[0].relationship, "contains");
         assert_eq!(saved.graph.edges[0].evidence_ids, vec![evidence_id]);
@@ -1306,7 +1760,7 @@ mod tests {
         let store = SqliteStore::in_memory().unwrap();
 
         for path in [
-            "C:\\Users\\Hp\\.env",
+            "C:\\Users\\example\\.env",
             "../.env",
             "/etc/passwd",
             "src\\client.ts",
@@ -1323,11 +1777,31 @@ mod tests {
         }
 
         let mut artifact = Artifact::for_test_with_redacted_secret();
-        artifact.source_name = "C:\\Users\\Hp".to_string();
+        artifact.source_name = "C:\\Users\\example".to_string();
         assert!(matches!(
             store.save_artifact(&artifact),
             Err(StoreError::InvalidArtifact(_))
         ));
+    }
+
+    #[test]
+    fn injection_shaped_source_names_are_stored_as_data() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut artifact = Artifact::for_test_with_redacted_secret();
+        artifact.source_name = "'; DROP TABLE scan; --".to_string();
+
+        store.save_artifact(&artifact).unwrap();
+
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM scan", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let saved = store
+            .get_artifact(&artifact.id)
+            .unwrap()
+            .expect("artifact persisted");
+        assert_eq!(saved.source_name, "'; DROP TABLE scan; --");
     }
 
     #[test]
@@ -1356,5 +1830,94 @@ mod tests {
             )
             .unwrap();
         assert_eq!(leaked, 0);
+    }
+
+    #[test]
+    fn rejects_resurrection_without_evidence_links() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut artifact = Artifact::for_test_with_redacted_secret();
+        artifact.resurrections[0].evidence_ids.clear();
+
+        assert!(matches!(
+            store.save_artifact(&artifact),
+            Err(StoreError::InvalidArtifact(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_resurrection_that_references_an_unknown_opportunity() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut artifact = Artifact::for_test_with_redacted_secret();
+        artifact.resurrections[0].opportunity_id = Uuid::new_v4();
+
+        assert!(matches!(
+            store.save_artifact(&artifact),
+            Err(StoreError::InvalidArtifact(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_graph_nodes_without_evidence() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut artifact = Artifact::for_test_with_redacted_secret();
+        artifact.graph = OpportunityGraph {
+            nodes: vec![GraphNode {
+                id: "repository".to_string(),
+                layer: GraphLayer::Repository,
+                label: "relic-mini-repo".to_string(),
+                claim_type: ClaimType::ObservedFact,
+                confidence: 1.0,
+                evidence_ids: Vec::new(),
+            }],
+            edges: Vec::new(),
+        };
+
+        assert!(matches!(
+            store.save_artifact(&artifact),
+            Err(StoreError::InvalidArtifact(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_graph_edges_to_unknown_nodes() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut artifact = Artifact::for_test_with_redacted_secret();
+        let evidence_id = artifact.evidence[0].id;
+        artifact.graph = OpportunityGraph {
+            nodes: vec![GraphNode {
+                id: "repository".to_string(),
+                layer: GraphLayer::Repository,
+                label: "relic-mini-repo".to_string(),
+                claim_type: ClaimType::ObservedFact,
+                confidence: 1.0,
+                evidence_ids: vec![evidence_id],
+            }],
+            edges: vec![GraphEdge {
+                id: "repository->missing".to_string(),
+                from: "repository".to_string(),
+                to: "missing".to_string(),
+                relationship: "contains".to_string(),
+                claim_type: ClaimType::ObservedFact,
+                confidence: 1.0,
+                evidence_ids: vec![evidence_id],
+            }],
+        };
+
+        assert!(matches!(
+            store.save_artifact(&artifact),
+            Err(StoreError::InvalidArtifact(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_unsafe_source_names_and_empty_or_control_paths() {
+        assert!(is_safe_source_name("relic-mini-repo"));
+        assert!(!is_safe_source_name("bad\nname"));
+        assert!(!is_safe_source_name(&"a".repeat(256)));
+        assert!(!is_safe_source_name("C:\\Users\\example"));
+
+        assert!(is_safe_relative_path("src/client.ts"));
+        assert!(!is_safe_relative_path("src/\u{7}client.ts"));
+        assert!(!is_safe_relative_path(&"a".repeat(4097)));
     }
 }

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Core event listening for path-free scan progress in the main window.",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

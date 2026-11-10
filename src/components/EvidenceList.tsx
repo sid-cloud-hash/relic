@@ -15,10 +15,10 @@ function lineRange(start: number | null, end: number | null): string {
 
 export function EvidenceList({
   evidenceIds,
-  evidence
+  evidenceById
 }: {
   evidenceIds: string[];
-  evidence: EvidenceDto[];
+  evidenceById: Map<string, EvidenceDto>;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   const listId = useId();
@@ -38,7 +38,7 @@ export function EvidenceList({
       {open ? (
         <ul className="evidence-list" id={listId}>
           {evidenceIds.map((evidenceId) => {
-            const item = evidence.find((candidate) => candidate.id === evidenceId);
+            const item = evidenceById.get(evidenceId);
             if (!item) {
               return (
                 <li key={evidenceId} className="evidence-row evidence-missing">

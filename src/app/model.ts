@@ -1,5 +1,7 @@
 export type ClaimType = "ObservedFact" | "InferredInsight" | "Hypothesis" | "Recommendation";
 
+export type Severity = "info" | "low" | "medium" | "high";
+
 export interface EvidenceDto {
   id: string;
   category: string;
@@ -16,9 +18,40 @@ export interface FindingDto {
   id: string;
   claimType: ClaimType;
   confidence: number;
+  severity: Severity;
+  recommendation: string;
   evidenceIds: string[];
   title: string;
   summary: string;
+  ruleId: string;
+}
+
+export interface DependencyDto {
+  id: string;
+  ecosystem: string;
+  name: string;
+  versionReq: string;
+  resolvedVersion: string | null;
+  scope: string;
+  direct: boolean;
+  manifestPath: string;
+  lineStart: number | null;
+}
+
+export interface ProfileDto {
+  primaryLanguage: string;
+  languages: number;
+  codeFiles: number;
+  testFiles: number;
+  documentationFiles: number;
+  configFiles: number;
+  manifestFiles: number;
+  entryPoints: number;
+  totalLines: number;
+  measuredCodeFiles: number;
+  truncatedFiles: number;
+  testRatio: number;
+  generatedFiles: number;
 }
 
 export interface CapabilityDto {
@@ -64,10 +97,8 @@ export interface ResurrectionDto {
   confidence: number;
   evidenceIds: string[];
   title: string;
-  narrative: string;
   findingIds: string[];
   capabilityIds: string[];
-  opportunityIds: string[];
   opportunityId: string;
   productConcept: string;
   targetCustomer: string;
@@ -87,7 +118,28 @@ export interface ArtifactSummaryDto {
   sourceName: string;
   scannedAt: string;
   status: "complete" | "partial" | "empty";
+  findingCount: number;
+  highSeverityCount: number;
 }
+
+export interface ScanProgressDto {
+  phase: "discovering" | "analyzing";
+  filesFound: number;
+  totalFiles: number;
+  bytesFound: number;
+  elapsedMs: number;
+}
+
+export interface PreferencesDto {
+  defaultExclusions: string[];
+  reduceMotion: boolean;
+}
+
+export type ExportState =
+  | { kind: "idle" }
+  | { kind: "exporting" }
+  | { kind: "saved"; fileName: string }
+  | { kind: "error" };
 
 export interface ArtifactDto {
   id: string;
@@ -100,5 +152,7 @@ export interface ArtifactDto {
   opportunities: OpportunityDto[];
   graph: { nodes: GraphNodeDto[]; edges: GraphEdgeDto[] };
   resurrections: ResurrectionDto[];
+  dependencies: DependencyDto[];
+  profile: ProfileDto | null;
   demo: boolean;
 }

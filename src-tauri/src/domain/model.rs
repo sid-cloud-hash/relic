@@ -93,6 +93,49 @@ impl Capability {
     }
 }
 
+/// Impact of a finding if it is accurate. Severity never implies certainty:
+/// an uncertain hypothesis can be high impact, and the claim type still says
+/// how well the finding is supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    #[default]
+    Info,
+    Low,
+    Medium,
+    High,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Low => "low",
+            Severity::Medium => "medium",
+            Severity::High => "high",
+        }
+    }
+
+    pub fn from_storage(value: &str) -> Option<Self> {
+        match value {
+            "info" => Some(Severity::Info),
+            "low" => Some(Severity::Low),
+            "medium" => Some(Severity::Medium),
+            "high" => Some(Severity::High),
+            _ => None,
+        }
+    }
+
+    pub fn rank(self) -> u8 {
+        match self {
+            Severity::Info => 0,
+            Severity::Low => 1,
+            Severity::Medium => 2,
+            Severity::High => 3,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
     pub id: Uuid,
@@ -100,12 +143,16 @@ pub struct Finding {
     pub description: String,
     pub claim_type: ClaimType,
     pub confidence: f32,
+    pub severity: Severity,
+    pub recommendation: String,
     pub evidence_ids: Vec<Uuid>,
     pub rule_id: String,
 }
 
 impl Finding {
     /// Invariant: `evidence_ids` is non-empty. Returns `None` otherwise.
+    /// New findings default to informational impact and no recommendation;
+    /// use [`Finding::with_guidance`] to attach both.
     pub fn new(
         title: impl Into<String>,
         description: impl Into<String>,
@@ -123,10 +170,53 @@ impl Finding {
             description: description.into(),
             claim_type,
             confidence,
+            severity: Severity::Info,
+            recommendation: String::new(),
             evidence_ids,
             rule_id: rule_id.into(),
         })
     }
+
+    pub fn with_guidance(mut self, severity: Severity, recommendation: impl Into<String>) -> Self {
+        self.severity = severity;
+        self.recommendation = recommendation.into();
+        self
+    }
+}
+
+/// One declared dependency, parsed from a manifest or a lockfile. Indirect
+/// entries only exist when a lockfile was present and readable.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Dependency {
+    pub id: Uuid,
+    pub ecosystem: String,
+    pub name: String,
+    pub version_req: String,
+    pub resolved_version: Option<String>,
+    pub scope: String,
+    pub direct: bool,
+    pub manifest_path: String,
+    pub line_start: Option<u32>,
+}
+
+/// Aggregate measurements for one artifact. Present only when at least one
+/// file was actually measured, so a demo or empty artifact never displays
+/// zeros as if they were observed.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct ProjectProfile {
+    pub primary_language: String,
+    pub languages: u32,
+    pub code_files: u32,
+    pub test_files: u32,
+    pub documentation_files: u32,
+    pub config_files: u32,
+    pub manifest_files: u32,
+    pub entry_points: u32,
+    pub total_lines: u32,
+    pub measured_code_files: u32,
+    pub truncated_files: u32,
+    pub test_ratio: f32,
+    pub generated_files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -297,6 +387,8 @@ pub struct Artifact {
     pub opportunities: Vec<Opportunity>,
     pub graph: OpportunityGraph,
     pub resurrections: Vec<Resurrection>,
+    pub dependencies: Vec<Dependency>,
+    pub profile: Option<ProjectProfile>,
     pub demo: bool,
 }
 
@@ -308,6 +400,8 @@ pub struct ArtifactSummary {
     pub source_name: String,
     pub scanned_at: String,
     pub status: ScanStatus,
+    pub finding_count: u32,
+    pub high_severity_count: u32,
 }
 
 impl Artifact {
@@ -362,6 +456,8 @@ impl Artifact {
             description: "TypeScript project with a package manifest".to_string(),
             claim_type: ClaimType::ObservedFact,
             confidence: 0.9,
+            severity: Severity::Info,
+            recommendation: String::new(),
             evidence_ids: vec![manifest_id],
             rule_id: "stack.manifest".to_string(),
         };
@@ -420,6 +516,8 @@ impl Artifact {
             opportunities: vec![opportunity],
             graph,
             resurrections: vec![resurrection],
+            dependencies: Vec::new(),
+            profile: None,
             demo: false,
         }
     }

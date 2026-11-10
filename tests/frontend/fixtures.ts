@@ -1,5 +1,6 @@
 import type {
   ArtifactDto,
+  ArtifactSummaryDto,
   CapabilityDto,
   EvidenceDto,
   FindingDto,
@@ -51,18 +52,24 @@ const stackFinding: FindingDto = {
   id: "finding-stack",
   claimType: "ObservedFact",
   confidence: 0.9,
+  severity: "info",
+  recommendation: "",
   evidenceIds: ["evidence-manifest"],
   title: "Detected technology stack",
-  summary: "TypeScript and npm package metadata were observed in the selected folder."
+  summary: "TypeScript and npm package metadata were observed in the selected folder.",
+  ruleId: "stack.manifest"
 };
 
 const dormancyFinding: FindingDto = {
   id: "finding-dormancy",
   claimType: "InferredInsight",
   confidence: 0.6,
+  severity: "medium",
+  recommendation: "Confirm whether the project is still maintained before relying on it.",
   evidenceIds: ["evidence-test", "evidence-secret"],
   title: "Signs of dormancy",
-  summary: "The activity trail suggests the client may no longer be actively maintained."
+  summary: "The activity trail suggests the client may no longer be actively maintained.",
+  ruleId: "finding.dormancy"
 };
 
 const capability: CapabilityDto = {
@@ -205,11 +212,8 @@ export const resurrectionFixture: ResurrectionDto = {
   confidence: 0.6,
   evidenceIds: ["evidence-manifest", "evidence-test", "evidence-secret"],
   title: "Resurrect RelicClient as a focused client library",
-  narrative:
-    "A maintained TypeScript client for small teams that need dependable retries and a clear upgrade path.",
   findingIds: ["finding-dormancy"],
   capabilityIds: ["capability-1"],
-  opportunityIds: [opportunityId],
   opportunityId,
   productConcept: "A small, well-tested TypeScript client distributed as an npm package.",
   targetCustomer: "Maintainers of small TypeScript services that already depend on a client library.",
@@ -252,5 +256,66 @@ export const artifactFixture: ArtifactDto = {
   opportunities: [opportunity],
   graph: { nodes: graphNodes, edges: graphEdges },
   resurrections: [resurrectionFixture],
+  dependencies: [
+    {
+      id: "dependency-ky",
+      ecosystem: "npm",
+      name: "ky",
+      versionReq: "^1.2.0",
+      resolvedVersion: null,
+      scope: "runtime",
+      direct: true,
+      manifestPath: "package.json",
+      lineStart: 11
+    },
+    {
+      id: "dependency-typescript",
+      ecosystem: "npm",
+      name: "typescript",
+      versionReq: "^5.4.0",
+      resolvedVersion: null,
+      scope: "development",
+      direct: true,
+      manifestPath: "package.json",
+      lineStart: 14
+    },
+    {
+      id: "dependency-vitest",
+      ecosystem: "npm",
+      name: "vitest",
+      versionReq: "^1.5.0",
+      resolvedVersion: null,
+      scope: "development",
+      direct: true,
+      manifestPath: "package.json",
+      lineStart: 15
+    }
+  ],
+  profile: {
+    primaryLanguage: "TypeScript",
+    languages: 1,
+    codeFiles: 1,
+    testFiles: 1,
+    documentationFiles: 1,
+    configFiles: 1,
+    manifestFiles: 1,
+    entryPoints: 1,
+    totalLines: 42,
+    measuredCodeFiles: 2,
+    truncatedFiles: 0,
+    testRatio: 0.5,
+    generatedFiles: 0
+  },
   demo: false
+};
+
+export const artifactSummaryFixture: ArtifactSummaryDto = {
+  id: artifactFixture.id,
+  sourceName: artifactFixture.sourceName,
+  scannedAt: artifactFixture.scannedAt,
+  status: artifactFixture.status,
+  findingCount: artifactFixture.findings.length,
+  highSeverityCount: artifactFixture.findings.filter(
+    (finding) => finding.severity === "high"
+  ).length
 };

@@ -1,23 +1,29 @@
-//! The five renderer-facing commands and their DTO mapping.
+//! The ten renderer-facing commands and their DTO mapping.
 //!
-//! Commands contain no business logic: they validate the request, take the
-//! service lock for the call, and map domain values into serializable DTOs.
-//! No absolute paths, file contents, or secret values cross this boundary.
-
-use std::path::PathBuf;
+//! Commands contain no business logic: they validate the request, coordinate
+//! scan serialization, and map domain values into serializable DTOs.
+//!
+//! The absolute path chosen in the native folder picker never crosses this
+//! boundary. The picker stores it in [`AppState`] and returns a random,
+//! bounded-lifetime token; `scan_source` accepts only that token. A renderer
+//! that bypassed the picker therefore cannot request an arbitrary directory.
+//! Persisted artifacts keep relative paths only, and file contents or secret
+//! values never cross the boundary either way.
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use crate::app_state::AppState;
+use crate::discovery::{ScanOptions, ScanPhase, ScanProgress};
 use crate::domain::model::{
-    Artifact, ArtifactSummary, Capability, ClaimType, Evidence, Finding, GraphEdge, GraphNode,
-    Opportunity, Resurrection, ScanStatus,
+    Artifact, ArtifactSummary, Capability, ClaimType, Dependency, Evidence, Finding, GraphEdge,
+    GraphNode, Opportunity, ProjectProfile, Resurrection, ScanStatus, Severity,
 };
 use crate::error::AppError;
 use crate::services::archaeology::ArchaeologyService;
+use crate::services::preferences::Preferences;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,9 +45,44 @@ pub struct FindingDto {
     pub id: String,
     pub claim_type: ClaimType,
     pub confidence: f32,
+    pub severity: Severity,
+    pub recommendation: String,
     pub evidence_ids: Vec<String>,
     pub title: String,
     pub summary: String,
+    pub rule_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyDto {
+    pub id: String,
+    pub ecosystem: String,
+    pub name: String,
+    pub version_req: String,
+    pub resolved_version: Option<String>,
+    pub scope: String,
+    pub direct: bool,
+    pub manifest_path: String,
+    pub line_start: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDto {
+    pub primary_language: String,
+    pub languages: u32,
+    pub code_files: u32,
+    pub test_files: u32,
+    pub documentation_files: u32,
+    pub config_files: u32,
+    pub manifest_files: u32,
+    pub entry_points: u32,
+    pub total_lines: u32,
+    pub measured_code_files: u32,
+    pub truncated_files: u32,
+    pub test_ratio: f32,
+    pub generated_files: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,12 +142,10 @@ pub struct GraphDto {
 pub struct ResurrectionDto {
     pub id: String,
     pub opportunity_id: String,
-    pub opportunity_ids: Vec<String>,
     pub claim_type: ClaimType,
     pub confidence: f32,
     pub evidence_ids: Vec<String>,
     pub title: String,
-    pub narrative: String,
     pub finding_ids: Vec<String>,
     pub capability_ids: Vec<String>,
     pub product_concept: String,
@@ -129,6 +168,8 @@ pub struct ArtifactSummaryDto {
     pub source_name: String,
     pub scanned_at: String,
     pub status: String,
+    pub finding_count: u32,
+    pub high_severity_count: u32,
 }
 
 impl From<&ArtifactSummary> for ArtifactSummaryDto {
@@ -138,6 +179,8 @@ impl From<&ArtifactSummary> for ArtifactSummaryDto {
             source_name: summary.source_name.clone(),
             scanned_at: summary.scanned_at.clone(),
             status: status_label(summary.status),
+            finding_count: summary.finding_count,
+            high_severity_count: summary.high_severity_count,
         }
     }
 }
@@ -155,6 +198,8 @@ pub struct ArtifactDto {
     pub opportunities: Vec<OpportunityDto>,
     pub graph: GraphDto,
     pub resurrections: Vec<ResurrectionDto>,
+    pub dependencies: Vec<DependencyDto>,
+    pub profile: Option<ProfileDto>,
     pub demo: bool,
 }
 
@@ -180,9 +225,48 @@ impl From<&Finding> for FindingDto {
             id: finding.id.to_string(),
             claim_type: finding.claim_type,
             confidence: finding.confidence,
+            severity: finding.severity,
+            recommendation: finding.recommendation.clone(),
             evidence_ids: string_ids(&finding.evidence_ids),
             title: finding.title.clone(),
             summary: finding.description.clone(),
+            rule_id: finding.rule_id.clone(),
+        }
+    }
+}
+
+impl From<&Dependency> for DependencyDto {
+    fn from(dependency: &Dependency) -> Self {
+        Self {
+            id: dependency.id.to_string(),
+            ecosystem: dependency.ecosystem.clone(),
+            name: dependency.name.clone(),
+            version_req: dependency.version_req.clone(),
+            resolved_version: dependency.resolved_version.clone(),
+            scope: dependency.scope.clone(),
+            direct: dependency.direct,
+            manifest_path: dependency.manifest_path.clone(),
+            line_start: dependency.line_start,
+        }
+    }
+}
+
+impl From<&ProjectProfile> for ProfileDto {
+    fn from(profile: &ProjectProfile) -> Self {
+        Self {
+            primary_language: profile.primary_language.clone(),
+            languages: profile.languages,
+            code_files: profile.code_files,
+            test_files: profile.test_files,
+            documentation_files: profile.documentation_files,
+            config_files: profile.config_files,
+            manifest_files: profile.manifest_files,
+            entry_points: profile.entry_points,
+            total_lines: profile.total_lines,
+            measured_code_files: profile.measured_code_files,
+            truncated_files: profile.truncated_files,
+            test_ratio: profile.test_ratio,
+            generated_files: profile.generated_files,
         }
     }
 }
@@ -242,16 +326,13 @@ impl From<&GraphEdge> for GraphEdgeDto {
 
 impl From<&Resurrection> for ResurrectionDto {
     fn from(resurrection: &Resurrection) -> Self {
-        let opportunity_id = resurrection.opportunity_id.to_string();
         Self {
             id: resurrection.id.to_string(),
-            opportunity_id: opportunity_id.clone(),
-            opportunity_ids: vec![opportunity_id],
+            opportunity_id: resurrection.opportunity_id.to_string(),
             claim_type: resurrection.claim_type,
             confidence: resurrection.confidence,
             evidence_ids: string_ids(&resurrection.evidence_ids),
             title: resurrection.title.clone(),
-            narrative: resurrection.value_proposition.clone(),
             finding_ids: string_ids(&resurrection.finding_ids),
             capability_ids: string_ids(&resurrection.capability_ids),
             product_concept: resurrection.product_concept.clone(),
@@ -307,6 +388,12 @@ impl From<&Artifact> for ArtifactDto {
                 .iter()
                 .map(ResurrectionDto::from)
                 .collect(),
+            dependencies: artifact
+                .dependencies
+                .iter()
+                .map(DependencyDto::from)
+                .collect(),
+            profile: artifact.profile.as_ref().map(ProfileDto::from),
             demo: artifact.demo,
         }
     }
@@ -324,29 +411,28 @@ fn with_service<T>(
     state: &State<'_, AppState>,
     action: impl FnOnce(&ArchaeologyService) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let guard = state.service.lock().map_err(|_| {
-        AppError::new(
-            "StorageFailure",
-            "The scan service is currently unavailable.",
-        )
-    })?;
-    action(&guard)
+    action(&state.service)
 }
 
 fn not_found() -> AppError {
-    AppError::new("InvalidSource", "The requested artifact was not found.")
+    AppError::new("NotFound", "The requested artifact was not found.")
 }
 
 fn parse_artifact_id(value: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(value).map_err(|_| not_found())
 }
 
+/// Opens the native folder picker and returns an opaque handle for the chosen
+/// folder. The path itself stays in this process.
 #[tauri::command]
-pub fn select_source_directory(app: AppHandle) -> Result<Option<String>, AppError> {
+pub fn select_source_directory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, AppError> {
     match app.dialog().file().blocking_pick_folder() {
         Some(file_path) => file_path
             .into_path()
-            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map(|path| Some(state.register_source(path)))
             .map_err(|_| {
                 AppError::new(
                     "UnsupportedSource",
@@ -357,20 +443,81 @@ pub fn select_source_directory(app: AppHandle) -> Result<Option<String>, AppErro
     }
 }
 
-/// A scan reads and hashes many files, so it is dispatched off the main
-/// thread; otherwise the window would stop repainting for the scan duration.
-#[tauri::command(async)]
-pub fn scan_source(state: State<'_, AppState>, root_path: String) -> Result<ArtifactDto, AppError> {
+/// Path-free progress sent to the renderer while a scan runs. Counts and
+/// elapsed time only: no file names, paths, or text.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressDto {
+    pub phase: &'static str,
+    pub files_found: usize,
+    pub total_files: usize,
+    pub bytes_found: u64,
+    pub elapsed_ms: u64,
+}
+
+impl From<ScanProgress> for ScanProgressDto {
+    fn from(snapshot: ScanProgress) -> Self {
+        Self {
+            phase: match snapshot.phase {
+                ScanPhase::Discovering => "discovering",
+                ScanPhase::Analyzing => "analyzing",
+            },
+            files_found: snapshot.files_found,
+            total_files: snapshot.total_files,
+            bytes_found: snapshot.bytes_found,
+            elapsed_ms: u64::try_from(snapshot.elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// A scan reads and hashes many files, so it runs on a blocking worker thread.
+/// Waiting for that worker inside an async command keeps the IPC runtime free
+/// to answer `cancel_scan` and vault reads while the scan is in progress.
+#[tauri::command]
+pub async fn scan_source(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_token: String,
+    exclusions: Option<Vec<String>>,
+) -> Result<ArtifactDto, AppError> {
+    let root = state.resolve_source(&source_token).ok_or_else(|| {
+        AppError::new(
+            "InvalidSource",
+            "The selected folder is no longer available. Select it again.",
+        )
+    })?;
+    let options = ScanOptions::from_exclusions(exclusions.unwrap_or_default())
+        .map_err(|error| AppError::new("InvalidOptions", &error.to_string()))?;
+    // Allocate the generation before waiting for the gate so a cancel aimed at
+    // a queued request is not lost.
     let cancellation = state.begin_scan();
-    with_service(&state, |service| {
+    let service = std::sync::Arc::clone(&state.service);
+    let gate = std::sync::Arc::clone(&state.scan_gate);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        // The gate guards no data, so a panic while holding it must not wedge
+        // every later scan until restart.
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut progress = |snapshot: ScanProgress| {
+            let _ = app.emit("scan-progress", ScanProgressDto::from(snapshot));
+        };
         service
-            .scan_source_cancellable(PathBuf::from(root_path), Some(&cancellation))
+            .scan_source_with_options(root, &options, Some(&cancellation), Some(&mut progress))
             .map(|artifact| ArtifactDto::from(&artifact))
     })
+    .await
+    .map_err(|_| {
+        AppError::new(
+            "ScanFailed",
+            "The scan worker stopped before the scan completed.",
+        )
+    })?
 }
 
 /// Requests cooperative cancellation of the newest scan request. It touches
-/// only atomics, so it answers even while the scan holds the service lock.
+/// only atomics, so it answers even while a scan is running.
 #[tauri::command]
 pub fn cancel_scan(state: State<'_, AppState>) {
     state.request_cancel();
@@ -407,6 +554,65 @@ pub fn load_demo_artifact(state: State<'_, AppState>) -> Result<ArtifactDto, App
     })
 }
 
+/// Deletes one local artifact and its rows. It never touches the inspected
+/// folder, because RE.LIC only ever read from it.
+#[tauri::command(async)]
+pub fn delete_artifact(state: State<'_, AppState>, artifact_id: String) -> Result<(), AppError> {
+    let id = parse_artifact_id(&artifact_id)?;
+    with_service(&state, |service| service.delete_artifact(id))
+}
+
+#[tauri::command(async)]
+pub fn get_preferences(state: State<'_, AppState>) -> Result<Preferences, AppError> {
+    with_service(&state, |service| service.get_preferences())
+}
+
+#[tauri::command(async)]
+pub fn save_preferences(
+    state: State<'_, AppState>,
+    preferences: Preferences,
+) -> Result<(), AppError> {
+    with_service(&state, |service| service.save_preferences(&preferences))
+}
+
+/// Writes the report to a location chosen in the native save dialog. The
+/// renderer only names the artifact; it never supplies the destination path or
+/// the report content. Returns the saved file name, or `None` on cancel.
+#[tauri::command(async)]
+pub fn export_artifact_markdown(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    artifact_id: String,
+) -> Result<Option<String>, AppError> {
+    let id = parse_artifact_id(&artifact_id)?;
+    let artifact =
+        with_service(&state, |service| service.get_artifact(id))?.ok_or_else(not_found)?;
+    let markdown = crate::export::markdown::render_markdown(&artifact);
+    let file_name = crate::export::markdown::default_file_name(&artifact);
+    let Some(target) = app
+        .dialog()
+        .file()
+        .add_filter("Markdown", &["md"])
+        .set_file_name(&file_name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = target
+        .into_path()
+        .map_err(|_| AppError::new("ExportFailed", "That location cannot be written to."))?;
+    std::fs::write(&path, markdown).map_err(|_| {
+        AppError::new(
+            "ExportFailed",
+            "The report could not be written to that location.",
+        )
+    })?;
+    Ok(path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,7 +620,7 @@ mod tests {
     #[test]
     fn artifact_ids_are_validated_before_storage_lookup() {
         let invalid = parse_artifact_id("not-a-uuid").unwrap_err();
-        assert_eq!(invalid.code, "InvalidSource");
+        assert_eq!(invalid.code, "NotFound");
         assert!(!invalid.message.contains("not-a-uuid"));
 
         let valid = Uuid::new_v4();

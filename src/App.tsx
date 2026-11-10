@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { AppShell } from "./app/AppShell";
-import type { ArtifactDto, ArtifactSummaryDto } from "./app/model";
+import { AppShell, type Crumb } from "./app/AppShell";
+import type {
+  ArtifactDto,
+  ArtifactSummaryDto,
+  ExportState,
+  PreferencesDto,
+  ScanProgressDto
+} from "./app/model";
 import { tauriApi } from "./app/tauri";
 import { DemoBadge } from "./components/DemoBadge";
 import { ArtifactReport } from "./features/artifact/ArtifactReport";
@@ -9,11 +15,13 @@ import { SourceConsent } from "./features/excavation/SourceConsent";
 import { OpportunityGraph } from "./features/graph/OpportunityGraph";
 import { HomeScreen } from "./features/home/HomeScreen";
 import { ResurrectionPlan } from "./features/resurrection/ResurrectionPlan";
+import { SettingsScreen } from "./features/settings/SettingsScreen";
 
 export type AppView =
   | { kind: "home" }
   | { kind: "consent" }
-  | { kind: "excavating"; rootPath: string }
+  | { kind: "settings" }
+  | { kind: "excavating"; sourceToken: string; exclusions: string[] }
   | { kind: "artifact"; artifact: ArtifactDto }
   | { kind: "resurrection"; artifact: ArtifactDto; opportunityId: string };
 
@@ -30,23 +38,43 @@ function errorCode(error: unknown): string {
 export default function App() {
   const [view, setView] = useState<AppView>({ kind: "home" });
   const [artifacts, setArtifacts] = useState<ArtifactSummaryDto[]>([]);
+  const [vaultLoading, setVaultLoading] = useState(true);
+  const [vaultError, setVaultError] = useState<string | null>(null);
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
   const [excavation, setExcavation] = useState<ExcavationState>({ kind: "running" });
+  const [scanProgress, setScanProgress] = useState<ScanProgressDto | null>(null);
+  const [scanRun, setScanRun] = useState(0);
+  const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
+  const [preferences, setPreferences] = useState<PreferencesDto>({
+    defaultExclusions: [],
+    reduceMotion: false
+  });
+  const [preferenceState, setPreferenceState] = useState<"loading" | "ready" | "saving">(
+    "loading"
+  );
+  const [preferenceError, setPreferenceError] = useState<string | null>(null);
   const openRequest = useRef(0);
   const scanRequest = useRef(0);
+  const vaultRequest = useRef(0);
+  const exportRequest = useRef(0);
 
   useEffect(() => {
+    const request = vaultRequest.current + 1;
+    vaultRequest.current = request;
     let active = true;
     tauriApi
       .listArtifacts()
       .then((items) => {
-        if (active) {
+        if (active && request === vaultRequest.current) {
           setArtifacts(items);
+          setVaultError(null);
+          setVaultLoading(false);
         }
       })
       .catch(() => {
-        if (active) {
-          setHomeNotice("The local artifact vault couldn’t be read.");
+        if (active && request === vaultRequest.current) {
+          setVaultError("The local artifact vault couldn’t be read.");
+          setVaultLoading(false);
         }
       });
     return () => {
@@ -54,14 +82,45 @@ export default function App() {
     };
   }, []);
 
-  const startScan = (rootPath: string) => {
+  useEffect(() => {
+    let active = true;
+    tauriApi
+      .getPreferences()
+      .then((loaded) => {
+        if (active) {
+          setPreferences(loaded);
+          setPreferenceState("ready");
+        }
+      })
+      .catch(() => {
+        // Defaults keep the app usable when the local store cannot answer.
+        if (active) {
+          setPreferenceState("ready");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.reducedMotion = preferences.reduceMotion
+      ? "true"
+      : "false";
+  }, [preferences.reduceMotion]);
+
+  const startScan = (sourceToken: string, exclusions: string[] = []) => {
     const request = scanRequest.current + 1;
     scanRequest.current = request;
     openRequest.current += 1;
-    setView({ kind: "excavating", rootPath });
+    exportRequest.current += 1;
+    setExportState({ kind: "idle" });
+    setScanRun((current) => current + 1);
+    setView({ kind: "excavating", sourceToken, exclusions });
     setExcavation({ kind: "running" });
+    setScanProgress(null);
     tauriApi
-      .scanSource(rootPath)
+      .scanSource(sourceToken, exclusions)
       .then((artifact) => {
         if (request !== scanRequest.current) {
           return;
@@ -70,12 +129,21 @@ export default function App() {
           id: artifact.id,
           sourceName: artifact.sourceName,
           scannedAt: artifact.scannedAt,
-          status: artifact.status
+          status: artifact.status,
+          findingCount: artifact.findings.length,
+          highSeverityCount: artifact.findings.filter(
+            (finding) => finding.severity === "high"
+          ).length
         };
+        // Invalidate any vault list still in flight: its snapshot predates
+        // this artifact and must not replace the prepended result.
+        vaultRequest.current += 1;
         setArtifacts((current) => [
           summary,
           ...current.filter((item) => item.id !== artifact.id)
         ]);
+        setVaultError(null);
+        setVaultLoading(false);
         setView({ kind: "artifact", artifact });
       })
       .catch((error) => {
@@ -85,10 +153,38 @@ export default function App() {
       });
   };
 
+  useEffect(() => {
+    if (view.kind !== "excavating") {
+      return;
+    }
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    tauriApi
+      .onScanProgress((progress) => {
+        if (active) {
+          setScanProgress(progress);
+        }
+      })
+      .then((stop) => {
+        if (active) {
+          unlisten = stop;
+        } else {
+          stop();
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+    // `scanRun` re-subscribes for a retry that keeps the same view kind.
+  }, [view.kind, scanRun]);
+
   const cancelExcavation = () => {
     // Advancing the request counter makes a late scan result stale, so a
     // cancelled or replaced scan can never navigate the user.
     scanRequest.current += 1;
+    setScanProgress(null);
     tauriApi.cancelScan().catch(() => undefined);
     setExcavation({ kind: "running" });
     setView({ kind: "consent" });
@@ -97,6 +193,8 @@ export default function App() {
   const openArtifact = (summary: ArtifactSummaryDto) => {
     const request = openRequest.current + 1;
     openRequest.current = request;
+    exportRequest.current += 1;
+    setExportState({ kind: "idle" });
     setHomeNotice(null);
     tauriApi
       .getArtifact(summary.id)
@@ -121,6 +219,8 @@ export default function App() {
   const openDemo = () => {
     const request = openRequest.current + 1;
     openRequest.current = request;
+    exportRequest.current += 1;
+    setExportState({ kind: "idle" });
     setHomeNotice(null);
     tauriApi
       .loadDemo()
@@ -137,14 +237,90 @@ export default function App() {
   };
 
   const refreshVault = () => {
+    const request = vaultRequest.current + 1;
+    vaultRequest.current = request;
+    setVaultLoading(true);
+    setVaultError(null);
     tauriApi
       .listArtifacts()
-      .then(setArtifacts)
-      .catch(() => setHomeNotice("The local artifact vault couldn’t be read."));
+      .then((items) => {
+        if (request === vaultRequest.current) {
+          setArtifacts(items);
+          setVaultError(null);
+          setVaultLoading(false);
+        }
+      })
+      .catch(() => {
+        if (request === vaultRequest.current) {
+          setVaultError("The local artifact vault couldn’t be read.");
+          setVaultLoading(false);
+        }
+      });
+  };
+
+  const deleteArtifact = (summary: ArtifactSummaryDto) => {
+    vaultRequest.current += 1;
+    tauriApi
+      .deleteArtifact(summary.id)
+      .then(() => {
+        // Invalidate a vault list that started before the delete: its snapshot
+        // still contains the removed row.
+        vaultRequest.current += 1;
+        setArtifacts((current) => current.filter((item) => item.id !== summary.id));
+        setVaultLoading(false);
+        setHomeNotice("Artifact deleted from this device.");
+      })
+      .catch(() => {
+        setHomeNotice("The artifact couldn’t be deleted.");
+      });
+  };
+
+  const exportArtifact = (artifact: ArtifactDto) => {
+    const request = exportRequest.current + 1;
+    exportRequest.current = request;
+    setExportState({ kind: "exporting" });
+    tauriApi
+      .exportArtifactMarkdown(artifact.id)
+      .then((fileName) => {
+        if (request !== exportRequest.current) {
+          return;
+        }
+        setExportState(fileName ? { kind: "saved", fileName } : { kind: "idle" });
+      })
+      .catch(() => {
+        if (request === exportRequest.current) {
+          setExportState({ kind: "error" });
+        }
+      });
+  };
+
+  const openSettings = () => {
+    openRequest.current += 1;
+    exportRequest.current += 1;
+    setExportState({ kind: "idle" });
+    setPreferenceError(null);
+    setView({ kind: "settings" });
+  };
+
+  const savePreferences = (next: PreferencesDto) => {
+    setPreferenceState("saving");
+    setPreferenceError(null);
+    tauriApi
+      .savePreferences(next)
+      .then(() => {
+        setPreferences(next);
+        setPreferenceState("ready");
+      })
+      .catch(() => {
+        setPreferenceError("Preferences couldn’t be saved.");
+        setPreferenceState("ready");
+      });
   };
 
   const goHome = () => {
     openRequest.current += 1;
+    exportRequest.current += 1;
+    setExportState({ kind: "idle" });
     setHomeNotice(null);
     setView({ kind: "home" });
     refreshVault();
@@ -181,12 +357,16 @@ export default function App() {
           ) : null}
           <HomeScreen
             artifacts={artifacts}
+            loading={vaultLoading}
+            error={vaultError}
+            onRetry={refreshVault}
             onExcavate={() => {
               openRequest.current += 1;
               setView({ kind: "consent" });
             }}
             onOpenDemo={openDemo}
             onOpenArtifact={openArtifact}
+            onDeleteArtifact={deleteArtifact}
           />
         </div>
       );
@@ -197,15 +377,31 @@ export default function App() {
           <button type="button" className="button button-quiet" onClick={goHome}>
             Back to vault
           </button>
-          <SourceConsent onConfirm={startScan} />
+          <SourceConsent
+            defaultExclusions={preferences.defaultExclusions}
+            onConfirm={startScan}
+          />
         </div>
+      );
+      break;
+    case "settings":
+      content = (
+        <SettingsScreen
+          key={preferenceState === "loading" ? "loading" : "loaded"}
+          preferences={preferences}
+          state={preferenceState}
+          error={preferenceError}
+          onSave={savePreferences}
+        />
       );
       break;
     case "excavating":
       content = (
         <ExcavationScreen
+          key={scanRun}
           state={excavation}
-          onRetry={() => startScan(view.rootPath)}
+          progress={scanProgress}
+          onRetry={() => startScan(view.sourceToken, view.exclusions)}
           onCancel={cancelExcavation}
         />
       );
@@ -218,6 +414,8 @@ export default function App() {
           </button>
           <ArtifactReport
             artifact={view.artifact}
+            exportState={exportState}
+            onExport={() => exportArtifact(view.artifact)}
             onSelectOpportunity={(opportunityId) =>
               setView({ kind: "resurrection", artifact: view.artifact, opportunityId })
             }
@@ -229,6 +427,7 @@ export default function App() {
             </div>
             <OpportunityGraph
               graph={view.artifact.graph}
+              evidence={view.artifact.evidence}
               onSelectOpportunity={(opportunityId) =>
                 setView({ kind: "resurrection", artifact: view.artifact, opportunityId })
               }
@@ -238,9 +437,16 @@ export default function App() {
       );
       break;
     case "resurrection": {
-      const plan = view.artifact.resurrections.find(
+      const plans = view.artifact.resurrections;
+      const planIndex = plans.findIndex(
         (resurrection) => resurrection.opportunityId === view.opportunityId
       );
+      const plan = planIndex >= 0 ? plans[planIndex] : undefined;
+      const previousPlan = planIndex > 0 ? plans[planIndex - 1] : undefined;
+      const nextPlan =
+        planIndex >= 0 && planIndex < plans.length - 1 ? plans[planIndex + 1] : undefined;
+      const openPlan = (opportunityId: string) =>
+        setView({ kind: "resurrection", artifact: view.artifact, opportunityId });
       content = plan ? (
         <div className="view-stack">
           <button
@@ -252,8 +458,13 @@ export default function App() {
           </button>
           <ResurrectionPlan
             resurrection={plan}
+            evidence={view.artifact.evidence}
             demo={view.artifact.demo}
             onBack={() => setView({ kind: "artifact", artifact: view.artifact })}
+            onPrevious={previousPlan ? () => openPlan(previousPlan.opportunityId) : undefined}
+            onNext={nextPlan ? () => openPlan(nextPlan.opportunityId) : undefined}
+            previousLabel={previousPlan?.title}
+            nextLabel={nextPlan?.title}
           />
         </div>
       ) : (
@@ -277,5 +488,42 @@ export default function App() {
   const demo =
     (view.kind === "artifact" || view.kind === "resurrection") && view.artifact.demo;
 
-  return <AppShell demo={demo}>{content}</AppShell>;
+  const crumbs: Crumb[] = (() => {
+    switch (view.kind) {
+      case "home":
+        return [{ label: "Vault" }];
+      case "consent":
+        return [{ label: "Vault", onClick: goHome }, { label: "Consent" }];
+      case "settings":
+        return [{ label: "Vault", onClick: goHome }, { label: "Settings" }];
+      case "excavating":
+        return [{ label: "Vault", onClick: goHome }, { label: "Scan" }];
+      case "artifact":
+        return [{ label: "Vault", onClick: goHome }, { label: view.artifact.sourceName }];
+      case "resurrection": {
+        const plan = view.artifact.resurrections.find(
+          (candidate) => candidate.opportunityId === view.opportunityId
+        );
+        return [
+          { label: "Vault", onClick: goHome },
+          {
+            label: view.artifact.sourceName,
+            onClick: () => setView({ kind: "artifact", artifact: view.artifact })
+          },
+          { label: plan?.title ?? "Resurrection plan" }
+        ];
+      }
+    }
+  })();
+
+  return (
+    <AppShell
+      demo={demo}
+      crumbs={crumbs}
+      onHome={goHome}
+      onSettings={openSettings}
+    >
+      {content}
+    </AppShell>
+  );
 }

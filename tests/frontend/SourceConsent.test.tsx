@@ -40,8 +40,109 @@ describe("SourceConsent", () => {
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
     await waitFor(() =>
-      expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo")
+      expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", [])
     );
+  });
+
+  it("passes normalized exclusions alongside the chosen folder", async () => {
+    const onConfirm = vi.fn();
+    selectSourceDirectory.mockResolvedValue("C:\\specimens\\relic-mini-repo");
+    render(<SourceConsent onConfirm={onConfirm} />);
+
+    fireEvent.change(screen.getByLabelText(/skip folders or files/i), {
+      target: { value: " node_modules ,\n dist\ndist\n\n" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
+
+    await waitFor(() =>
+      expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", [
+        "node_modules",
+        "dist"
+      ])
+    );
+  });
+
+  it("rejects more exclusions than the engine accepts before opening the picker", () => {
+    const onConfirm = vi.fn();
+    render(<SourceConsent onConfirm={onConfirm} />);
+
+    fireEvent.change(screen.getByLabelText(/skip folders or files/i), {
+      target: { value: Array.from({ length: 33 }, (_, index) => `skip-${index}`).join("\n") }
+    });
+    fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/at most 32 exclusions/i);
+    expect(screen.getByRole("button", { name: /select folder/i })).toBeDisabled();
+    expect(selectSourceDirectory).not.toHaveBeenCalled();
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("rejects control characters before opening the picker", () => {
+    render(<SourceConsent onConfirm={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText(/skip folders or files/i), {
+      target: { value: "bad\u0001path" }
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/control characters/i);
+    expect(screen.getByRole("button", { name: /select folder/i })).toBeDisabled();
+    expect(selectSourceDirectory).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["x".repeat(129), /under 128 characters/i],
+    ["logs\\private", /backslashes or drive letters/i],
+    ["C:cache", /backslashes or drive letters/i],
+    ["/etc", /relative to the selected folder/i],
+    ["docs/../private", /cannot contain empty/i],
+    ["docs//private", /cannot contain empty/i]
+  ])("rejects the invalid exclusion %s before opening the picker", (value, message) => {
+    render(<SourceConsent onConfirm={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText(/skip folders or files/i), {
+      target: { value }
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("button", { name: /select folder/i })).toBeDisabled();
+    expect(selectSourceDirectory).not.toHaveBeenCalled();
+  });
+
+  it("passes exclusions at the length and nesting boundaries", async () => {
+    const onConfirm = vi.fn();
+    selectSourceDirectory.mockResolvedValue("C:\\specimens\\relic-mini-repo");
+    render(<SourceConsent onConfirm={onConfirm} />);
+
+    fireEvent.change(screen.getByLabelText(/skip folders or files/i), {
+      target: { value: `${"x".repeat(128)}\npackages/app/build` }
+    });
+    fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
+
+    await waitFor(() =>
+      expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", [
+        "x".repeat(128),
+        "packages/app/build"
+      ])
+    );
+  });
+
+  it("adds and removes a common exclusion chip without duplicates", () => {
+    render(<SourceConsent onConfirm={vi.fn()} />);
+
+    const chip = screen.getByRole("button", { name: "node_modules" });
+    fireEvent.click(chip);
+    expect(screen.getByLabelText(/skip folders or files/i)).toHaveValue("node_modules");
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(chip);
+    expect(screen.getByLabelText(/skip folders or files/i)).toHaveValue("");
+    expect(chip).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("pre-populates default exclusions once", () => {
+    render(<SourceConsent onConfirm={vi.fn()} defaultExclusions={["dist", "target"]} />);
+
+    expect(screen.getByLabelText(/skip folders or files/i)).toHaveValue("dist\ntarget");
   });
 
   it("does nothing when the folder picker is cancelled", async () => {

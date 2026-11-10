@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ResurrectionPlan } from "@/features/resurrection/ResurrectionPlan";
-import { resurrectionFixture } from "./fixtures";
+import { artifactFixture, resurrectionFixture } from "./fixtures";
 
 const sectionNames = [
   "Product Concept",
@@ -19,14 +19,14 @@ const sectionNames = [
 
 describe("ResurrectionPlan", () => {
   it("separates existing assets, missing work, and uncertainty", () => {
-    render(<ResurrectionPlan resurrection={resurrectionFixture} onBack={vi.fn()} />);
+    render(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />);
     expect(screen.getByRole("heading", { name: /existing assets/i })).toBeVisible();
     expect(screen.getByRole("heading", { name: /missing pieces/i })).toBeVisible();
     expect(screen.getByRole("heading", { name: /assumptions and uncertainty/i })).toBeVisible();
   });
 
   it("renders every section as a heading in the prescribed order", () => {
-    render(<ResurrectionPlan resurrection={resurrectionFixture} onBack={vi.fn()} />);
+    render(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />);
 
     const headings = screen
       .getAllByRole("heading", { level: 2 })
@@ -36,10 +36,9 @@ describe("ResurrectionPlan", () => {
   });
 
   it("marks recommendation content and lists the assets, gaps, and uncertainty", () => {
-    render(<ResurrectionPlan resurrection={resurrectionFixture} onBack={vi.fn()} />);
+    render(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />);
 
     expect(screen.getByText(resurrectionFixture.title)).toBeVisible();
-    expect(screen.getByText(resurrectionFixture.narrative)).toBeVisible();
     expect(screen.getByText(resurrectionFixture.productConcept)).toBeVisible();
     expect(screen.getByText(resurrectionFixture.targetCustomer)).toBeVisible();
     expect(screen.getByText(resurrectionFixture.problemStatement)).toBeVisible();
@@ -58,7 +57,7 @@ describe("ResurrectionPlan", () => {
 
   it("marks the plan itself with its claim type and confidence", () => {
     const { container } = render(
-      <ResurrectionPlan resurrection={resurrectionFixture} onBack={vi.fn()} />
+      <ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />
     );
 
     const header = container.querySelector(".plan-header");
@@ -67,31 +66,44 @@ describe("ResurrectionPlan", () => {
     expect(within(header as HTMLElement).getByText("Confidence 0.60")).toBeVisible();
   });
 
-  it("does not repeat a narrative that is identical to the value proposition", () => {
+  it("shows readable evidence in the trail", () => {
     render(
       <ResurrectionPlan
-        resurrection={{
-          ...resurrectionFixture,
-          narrative: resurrectionFixture.valueProposition
-        }}
+        resurrection={resurrectionFixture}
+        evidence={artifactFixture.evidence}
         onBack={vi.fn()}
       />
     );
 
-    expect(screen.getAllByText(resurrectionFixture.valueProposition)).toHaveLength(1);
+    expect(screen.getByText(/package\.json/)).toBeVisible();
+    expect(screen.getByText(/test file detected/i)).toBeVisible();
+    expect(screen.getByText(/potential credential detected/i)).toBeVisible();
+    expect(screen.queryByText(/evidence id:/i)).toBeNull();
   });
 
-  it("exposes every evidence ID behind the plan", () => {
-    render(<ResurrectionPlan resurrection={resurrectionFixture} onBack={vi.fn()} />);
+  it("moves between plans", () => {
+    const onPrevious = vi.fn();
+    const onNext = vi.fn();
+    render(
+      <ResurrectionPlan
+        resurrection={resurrectionFixture}
+        evidence={artifactFixture.evidence}
+        onBack={vi.fn()}
+        onPrevious={onPrevious}
+        onNext={onNext}
+      />
+    );
 
-    for (const evidenceId of resurrectionFixture.evidenceIds) {
-      expect(screen.getByText(`Evidence id: ${evidenceId}`)).toBeVisible();
-    }
+    fireEvent.click(screen.getByRole("button", { name: /previous plan/i }));
+    fireEvent.click(screen.getByRole("button", { name: /next plan/i }));
+
+    expect(onPrevious).toHaveBeenCalledTimes(1);
+    expect(onNext).toHaveBeenCalledTimes(1);
   });
 
   it("returns to the report", () => {
     const onBack = vi.fn();
-    render(<ResurrectionPlan resurrection={resurrectionFixture} onBack={onBack} />);
+    render(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={onBack} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Back to report" }));
     expect(onBack).toHaveBeenCalledTimes(1);
@@ -99,19 +111,19 @@ describe("ResurrectionPlan", () => {
 
   it("shows the demo marker only for demo data", () => {
     const { rerender } = render(
-      <ResurrectionPlan resurrection={resurrectionFixture} onBack={vi.fn()} />
+      <ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />
     );
     expect(screen.queryByText("DEMO SPECIMEN")).not.toBeInTheDocument();
 
-    rerender(<ResurrectionPlan resurrection={resurrectionFixture} demo={false} onBack={vi.fn()} />);
+    rerender(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo={false} onBack={vi.fn()} />);
     expect(screen.queryByText("DEMO SPECIMEN")).not.toBeInTheDocument();
 
-    rerender(<ResurrectionPlan resurrection={resurrectionFixture} demo onBack={vi.fn()} />);
+    rerender(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo onBack={vi.fn()} />);
     expect(screen.getByText("DEMO SPECIMEN")).toBeVisible();
   });
 
   it("never claims that a repository was analyzed or that code was scanned", () => {
-    render(<ResurrectionPlan resurrection={resurrectionFixture} demo onBack={vi.fn()} />);
+    render(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo onBack={vi.fn()} />);
 
     const copy = (document.body.textContent ?? "").toLowerCase();
     expect(copy).not.toContain("your code was scanned");
