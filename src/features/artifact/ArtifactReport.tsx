@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState, type JSX } from "react";
 import type {
+  ArtifactDiff,
   ArtifactDto,
   CapabilityDto,
   EvidenceDto,
@@ -13,9 +14,11 @@ import { DemoBadge } from "@/components/DemoBadge";
 import { EvidenceList } from "@/components/EvidenceList";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { buildEvidenceIndex } from "@/lib/evidence";
+import { buildAgentPrompt, buildExecutiveBrief } from "@/lib/resurrection";
 import { DependencyInventory } from "./DependencyInventory";
 import { FindingCard, FindingSection } from "./FindingCard";
 import { ReportSection } from "./ReportSection";
+import { ResurrectionOverview, type CopyState } from "./ResurrectionOverview";
 import {
   REPORT_SECTIONS,
   classifyFindings,
@@ -143,11 +146,15 @@ function countLabel(count: number, singular: string, plural: string): string {
 export function ArtifactReport({
   artifact,
   exportState,
+  diff = null,
+  diffState = "ready",
   onExport,
   onSelectOpportunity
 }: {
   artifact: ArtifactDto;
   exportState: ExportState;
+  diff?: ArtifactDiff | null;
+  diffState?: "idle" | "loading" | "ready";
   onExport: () => void;
   onSelectOpportunity: (opportunityId: string) => void;
 }): JSX.Element {
@@ -160,6 +167,11 @@ export function ArtifactReport({
   const [activeSection, setActiveSection] = useState<string>(REPORT_SECTIONS[0].id);
 
   const evidenceById = useMemo(() => buildEvidenceIndex(artifact.evidence), [artifact.evidence]);
+  const brief = useMemo(
+    () => buildExecutiveBrief(artifact, evidenceById),
+    [artifact, evidenceById]
+  );
+  const [copyState, setCopyState] = useState<CopyState>("idle");
   const filtered = useMemo(
     () => filterFindings(artifact.findings, { query: deferredQuery, severity }),
     [artifact.findings, deferredQuery, severity]
@@ -171,6 +183,22 @@ export function ArtifactReport({
     () => prioritizedRecommendations(artifact.findings).slice(0, 3),
     [artifact.findings]
   );
+
+  const copySpec = () => {
+    const text = buildAgentPrompt(artifact, brief, evidenceById);
+    const report = (state: CopyState) => {
+      setCopyState(state);
+      window.setTimeout(() => setCopyState("idle"), 2400);
+    };
+    if (!navigator.clipboard?.writeText) {
+      report("error");
+      return;
+    }
+    navigator.clipboard.writeText(text).then(
+      () => report("copied"),
+      () => report("error")
+    );
+  };
 
   const filtering = deferredQuery.trim() !== "" || severity !== "all";
   const sectionEmptyNote = (base: string): string =>
@@ -274,6 +302,16 @@ export function ArtifactReport({
             The report could not be exported.
           </p>
         ) : null}
+
+        <ResurrectionOverview
+          artifact={artifact}
+          brief={brief}
+          diff={diff}
+          diffState={diffState}
+          onJump={jumpTo}
+          copyState={copyState}
+          onCopySpec={copySpec}
+        />
 
         <section className="report-summary" role="region" aria-label="Report summary">
           <div className="summary-lead">

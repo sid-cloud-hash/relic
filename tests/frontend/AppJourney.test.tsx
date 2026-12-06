@@ -11,10 +11,12 @@ const {
   getPreferences,
   loadDemo,
   listArtifacts,
-  onScanProgress,
   savePreferences,
   scanSource,
-  selectSourceDirectory
+  selectSourceDirectory,
+  takeDroppedSource,
+  compareArtifact,
+  readEvidencePreview
 } = vi.hoisted(() => ({
   cancelScan: vi.fn(),
   deleteArtifact: vi.fn(),
@@ -23,10 +25,12 @@ const {
   getPreferences: vi.fn(),
   loadDemo: vi.fn(),
   listArtifacts: vi.fn(),
-  onScanProgress: vi.fn(),
   savePreferences: vi.fn(),
   scanSource: vi.fn(),
-  selectSourceDirectory: vi.fn()
+  selectSourceDirectory: vi.fn(),
+  takeDroppedSource: vi.fn(),
+  compareArtifact: vi.fn(),
+  readEvidencePreview: vi.fn()
 }));
 
 vi.mock("@/app/tauri", () => ({
@@ -34,14 +38,16 @@ vi.mock("@/app/tauri", () => ({
     selectSourceDirectory,
     scanSource,
     cancelScan,
-    onScanProgress,
     getArtifact,
     listArtifacts,
     deleteArtifact,
     loadDemo,
     exportArtifactMarkdown,
     getPreferences,
-    savePreferences
+    savePreferences,
+    takeDroppedSource,
+    compareArtifact,
+    readEvidencePreview
   }
 }));
 
@@ -52,8 +58,14 @@ describe("App demo journey", () => {
     vi.clearAllMocks();
     cancelScan.mockResolvedValue(undefined);
     listArtifacts.mockResolvedValue([]);
-    onScanProgress.mockResolvedValue(() => undefined);
-    getPreferences.mockResolvedValue({ defaultExclusions: [], reduceMotion: false });
+    takeDroppedSource.mockResolvedValue(null);
+    compareArtifact.mockResolvedValue(null);
+    readEvidencePreview.mockRejectedValue({ code: "PreviewUnavailable" });
+    getPreferences.mockResolvedValue({
+      defaultExclusions: [],
+      reduceMotion: false,
+      theme: "system"
+    });
     savePreferences.mockResolvedValue(undefined);
   });
 
@@ -88,7 +100,11 @@ describe("App demo journey", () => {
   });
 
   it("loads saved preferences into settings and the next scan", async () => {
-    getPreferences.mockResolvedValue({ defaultExclusions: ["dist"], reduceMotion: true });
+    getPreferences.mockResolvedValue({
+      defaultExclusions: ["dist"],
+      reduceMotion: true,
+      theme: "dark"
+    });
     selectSourceDirectory.mockResolvedValue("C:\\specimens\\relic-mini-repo");
     scanSource.mockResolvedValue(artifactFixture);
     render(<App />);
@@ -105,12 +121,20 @@ describe("App demo journey", () => {
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
 
     await waitFor(() =>
-      expect(scanSource).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", ["dist"])
+      expect(scanSource).toHaveBeenCalledWith(
+        "C:\\specimens\\relic-mini-repo",
+        ["dist"],
+        expect.any(Function)
+      )
     );
   });
 
   it("saves settings through the local preference command", async () => {
-    getPreferences.mockResolvedValue({ defaultExclusions: [], reduceMotion: false });
+    getPreferences.mockResolvedValue({
+      defaultExclusions: [],
+      reduceMotion: false,
+      theme: "system"
+    });
     render(<App />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
@@ -123,7 +147,8 @@ describe("App demo journey", () => {
     await waitFor(() =>
       expect(savePreferences).toHaveBeenCalledWith({
         defaultExclusions: ["build"],
-        reduceMotion: true
+        reduceMotion: true,
+        theme: "system"
       })
     );
     expect(await screen.findByRole("status")).toHaveTextContent("Preferences saved.");
@@ -158,7 +183,7 @@ describe("App demo journey", () => {
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
-    await waitFor(() => expect(scanSource).toHaveBeenCalledWith(selectedPath, []));
+    await waitFor(() => expect(scanSource).toHaveBeenCalledWith(selectedPath, [], expect.any(Function)));
     expect(
       await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })
     ).toBeVisible();
@@ -353,7 +378,12 @@ describe("App demo journey", () => {
       await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })
     ).toBeVisible();
     expect(scanSource).toHaveBeenCalledTimes(2);
-    expect(scanSource).toHaveBeenNthCalledWith(2, "C:\\specimens\\relic-mini-repo", []);
+    expect(scanSource).toHaveBeenNthCalledWith(
+      2,
+      "C:\\specimens\\relic-mini-repo",
+      [],
+      expect.any(Function)
+    );
   });
 
   it("passes relative exclusions to the scan without saving them", async () => {
@@ -368,11 +398,11 @@ describe("App demo journey", () => {
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
     await waitFor(() =>
-      expect(scanSource).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", [
-        "node_modules",
-        "dist",
-        "docs"
-      ])
+      expect(scanSource).toHaveBeenCalledWith(
+        "C:\\specimens\\relic-mini-repo",
+        ["node_modules", "dist", "docs"],
+        expect.any(Function)
+      )
     );
     expect(await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })).toBeVisible();
   });
@@ -394,17 +424,18 @@ describe("App demo journey", () => {
 
   it("shows path-free scan progress while the scan runs", async () => {
     selectSourceDirectory.mockResolvedValue("C:\\specimens\\relic-mini-repo");
-    scanSource.mockReturnValue(new Promise(() => undefined));
     let emit: (progress: unknown) => void = () => undefined;
-    onScanProgress.mockImplementation((handler: (progress: unknown) => void) => {
-      emit = handler;
-      return Promise.resolve(() => undefined);
-    });
+    scanSource.mockImplementation(
+      (_token: string, _exclusions: string[], onProgress?: (progress: unknown) => void) => {
+        emit = onProgress ?? (() => undefined);
+        return new Promise(() => undefined);
+      }
+    );
     render(<App />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
-    await waitFor(() => expect(onScanProgress).toHaveBeenCalled());
+    await waitFor(() => expect(scanSource).toHaveBeenCalled());
 
     act(() => {
       emit({

@@ -332,3 +332,61 @@ fn fixture_scan_produces_graph_and_resurrection() {
 
     assert!(!dto.demo);
 }
+
+#[test]
+fn concurrent_scans_and_preference_writes_serialize_through_the_store() {
+    use std::sync::Arc;
+
+    use relic::services::preferences::Preferences;
+
+    let service = Arc::new(test_service());
+    let doomed = service.scan_source(fixture_root()).unwrap().id;
+    let delete_handle = {
+        let service = Arc::clone(&service);
+        std::thread::spawn(move || service.delete_artifact(doomed))
+    };
+    let mut scans = Vec::new();
+    for _ in 0..4 {
+        let service = Arc::clone(&service);
+        scans.push(std::thread::spawn(move || {
+            service
+                .scan_source(fixture_root())
+                .map(|artifact| artifact.id)
+        }));
+    }
+    let mut writes = Vec::new();
+    for index in 0..4 {
+        let service = Arc::clone(&service);
+        writes.push(std::thread::spawn(move || {
+            service.save_preferences(&Preferences {
+                default_exclusions: vec![format!("dist-{index}")],
+                reduce_motion: index % 2 == 0,
+                theme: "system".to_string(),
+            })
+        }));
+    }
+
+    let scanned: Vec<Uuid> = scans
+        .into_iter()
+        .map(|handle| handle.join().unwrap().unwrap())
+        .collect();
+    for handle in writes {
+        handle.join().unwrap().unwrap();
+    }
+    delete_handle.join().unwrap().unwrap();
+
+    let summaries = service.list_artifact_summaries().unwrap();
+    assert_eq!(summaries.len(), scanned.len());
+    for id in scanned {
+        assert!(service.get_artifact(id).unwrap().is_some());
+    }
+    assert!(service.get_artifact(doomed).unwrap().is_none());
+
+    let final_preferences = Preferences {
+        default_exclusions: vec!["target".to_string()],
+        reduce_motion: true,
+        theme: "system".to_string(),
+    };
+    service.save_preferences(&final_preferences).unwrap();
+    assert_eq!(service.get_preferences().unwrap(), final_preferences);
+}

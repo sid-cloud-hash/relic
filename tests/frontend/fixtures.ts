@@ -21,7 +21,8 @@ const manifestEvidence: EvidenceDto = {
   lineEnd: null,
   confidence: 1,
   redacted: false,
-  ruleId: "manifest.detect"
+  ruleId: "manifest.detect",
+  fileFingerprint: "fingerprint-manifest"
 };
 
 const secretEvidence: EvidenceDto = {
@@ -33,7 +34,8 @@ const secretEvidence: EvidenceDto = {
   lineEnd: 1,
   confidence: 0.9,
   redacted: true,
-  ruleId: "secret.detect"
+  ruleId: "secret.detect",
+  fileFingerprint: "fingerprint-secret"
 };
 
 const testEvidence: EvidenceDto = {
@@ -45,7 +47,8 @@ const testEvidence: EvidenceDto = {
   lineEnd: 12,
   confidence: 0.9,
   redacted: false,
-  ruleId: "test.detect"
+  ruleId: "test.detect",
+  fileFingerprint: "fingerprint-test"
 };
 
 const stackFinding: FindingDto = {
@@ -97,7 +100,9 @@ const graphNodes: GraphNodeDto[] = [
     label: "relic-mini-repo",
     claimType: "ObservedFact",
     confidence: 1,
-    evidenceIds: ["evidence-manifest", "evidence-test"]
+    evidenceIds: ["evidence-manifest", "evidence-test"],
+    findingIds: ["finding-stack"],
+    opportunityIds: []
   },
   {
     id: "capability:relic-client",
@@ -105,7 +110,9 @@ const graphNodes: GraphNodeDto[] = [
     label: "RelicClient",
     claimType: "InferredInsight",
     confidence: 0.7,
-    evidenceIds: ["evidence-test"]
+    evidenceIds: ["evidence-test"],
+    findingIds: ["finding-stack"],
+    opportunityIds: []
   },
   {
     id: "problem:dormancy",
@@ -113,7 +120,9 @@ const graphNodes: GraphNodeDto[] = [
     label: "Dormant client maintenance",
     claimType: "InferredInsight",
     confidence: 0.6,
-    evidenceIds: ["evidence-test"]
+    evidenceIds: ["evidence-test"],
+    findingIds: ["finding-dormancy"],
+    opportunityIds: []
   },
   {
     id: "audience:maintainers",
@@ -121,7 +130,9 @@ const graphNodes: GraphNodeDto[] = [
     label: "Maintainers of small TypeScript libraries",
     claimType: "Hypothesis",
     confidence: 0.45,
-    evidenceIds: ["evidence-test"]
+    evidenceIds: ["evidence-test"],
+    findingIds: [],
+    opportunityIds: []
   },
   {
     id: `product:${opportunityId}`,
@@ -129,7 +140,9 @@ const graphNodes: GraphNodeDto[] = [
     label: "RelicClient revival kit",
     claimType: "Hypothesis",
     confidence: 0.5,
-    evidenceIds: ["evidence-manifest", "evidence-test"]
+    evidenceIds: ["evidence-manifest", "evidence-test"],
+    findingIds: [],
+    opportunityIds: [opportunityId]
   },
   {
     id: "monetization:licensing",
@@ -137,7 +150,9 @@ const graphNodes: GraphNodeDto[] = [
     label: "Paid support and licensing",
     claimType: "Hypothesis",
     confidence: 0.4,
-    evidenceIds: ["evidence-manifest"]
+    evidenceIds: ["evidence-manifest"],
+    findingIds: [],
+    opportunityIds: []
   },
   {
     id: "resurrection:plan",
@@ -145,7 +160,9 @@ const graphNodes: GraphNodeDto[] = [
     label: "Resurrection plan",
     claimType: "Recommendation",
     confidence: 0.5,
-    evidenceIds: ["evidence-test"]
+    evidenceIds: ["evidence-test"],
+    findingIds: ["finding-dormancy"],
+    opportunityIds: []
   }
 ];
 
@@ -306,7 +323,8 @@ export const artifactFixture: ArtifactDto = {
     testRatio: 0.5,
     generatedFiles: 0
   },
-  demo: false
+  demo: false,
+  hasPreviousScan: false
 };
 
 export const artifactSummaryFixture: ArtifactSummaryDto = {
@@ -317,5 +335,6 @@ export const artifactSummaryFixture: ArtifactSummaryDto = {
   findingCount: artifactFixture.findings.length,
   highSeverityCount: artifactFixture.findings.filter(
     (finding) => finding.severity === "high"
-  ).length
+  ).length,
+  hasPreviousScan: false
 };

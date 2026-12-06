@@ -1,5 +1,5 @@
 import { useState, type JSX } from "react";
-import type { PreferencesDto } from "@/app/model";
+import type { PreferencesDto, ThemePreference } from "@/app/model";
 import { MAX_EXCLUSIONS, parseExclusions, validateExclusions } from "@/lib/exclusions";
 
 export function SettingsScreen({
@@ -17,6 +17,7 @@ export function SettingsScreen({
     preferences.defaultExclusions.join("\n")
   );
   const [reduceMotion, setReduceMotion] = useState(preferences.reduceMotion);
+  const [theme, setTheme] = useState<ThemePreference>(preferences.theme ?? "system");
   const [submitted, setSubmitted] = useState(false);
 
   const entries = parseExclusions(exclusionText);
@@ -84,13 +85,39 @@ export function SettingsScreen({
             Reduces non-essential animation and smooth scrolling across the app.
           </p>
 
+          <fieldset className="theme-control">
+            <legend>Theme</legend>
+            {(
+              [
+                ["system", "Follow system"],
+                ["light", "Light"],
+                ["dark", "Dark"]
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value} className="radio-control">
+                <input
+                  type="radio"
+                  name="theme"
+                  value={value}
+                  checked={theme === value}
+                  onChange={() => {
+                    setSubmitted(false);
+                    setTheme(value);
+                  }}
+                  disabled={saving}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </fieldset>
+
           <div className="settings-action">
             <button
               type="button"
               className="button button-primary"
               onClick={() => {
                 setSubmitted(true);
-                onSave({ defaultExclusions: entries, reduceMotion });
+                onSave({ defaultExclusions: entries, reduceMotion, theme });
               }}
               disabled={saving || validationError !== null}
             >

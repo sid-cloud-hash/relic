@@ -29,6 +29,8 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - run: npm run audit:prod
+      - run: npm run audit
 
   rust:
     name: Rust checks
@@ -51,16 +53,31 @@ jobs:
           workspaces: src-tauri
       - run: cargo fmt --all -- --check
         working-directory: src-tauri
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
-      - run: cargo test --all-targets
+      - run: cargo test --locked --all-targets
         working-directory: src-tauri
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit Rust dependencies
+        run: cargo audit --file src-tauri/Cargo.lock
 
   package:
     name: Windows NSIS installer
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [frontend, rust]
+    needs: [frontend, rust, audit]
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -78,11 +95,29 @@ jobs:
           $tag = $env:GITHUB_REF_NAME.TrimStart('v')
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($tag -ne $version -or $tag -ne $tauri) {
-            throw "Tag $tag does not match manifests ($version, $tauri)"
+          $cargoText = Get-Content src-tauri/Cargo.toml -Raw
+          if ($cargoText -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not read the package version from Cargo.toml"
+          }
+          $cargo = $Matches[1]
+          if ($tag -ne $version -or $tag -ne $tauri -or $tag -ne $cargo) {
+            throw "Tag $tag does not match manifests ($version, $tauri, $cargo)"
           }
       - run: npm ci
       - run: npm run icons
+      - name: Generate dependency SBOMs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          npm sbom --sbom-format cyclonedx --sbom-type application |
+            Set-Content release/npm-sbom.cdx.json
+          cargo install cargo-cyclonedx --locked
+          Push-Location src-tauri
+          cargo cyclonedx --format json --override-filename relic-rust-sbom
+          Pop-Location
+          $sbom = Get-ChildItem src-tauri -Filter 'relic-rust-sbom*.json' | Select-Object -First 1
+          if (-not $sbom) { throw "cargo-cyclonedx did not produce an SBOM" }
+          Copy-Item $sbom.FullName release/relic-rust-sbom.cdx.json
       - run: npm run tauri build
       - name: Assemble release package
         shell: pwsh
@@ -111,4 +146,13 @@ jobs:
             release/RELIC-*-windows-x64-setup.exe
             release/RELIC-*-windows-x64.zip
             release/SHA256SUMS.txt
+            release/*sbom*.json
           if-no-files-found: error
+
+      - name: Attest release provenance
+        if: startsWith(github.ref, 'refs/tags/v') && github.event.repository.private == false
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/RELIC-*-windows-x64-setup.exe
+            release/RELIC-*-windows-x64.zip

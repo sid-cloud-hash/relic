@@ -12,6 +12,7 @@ export interface EvidenceDto {
   confidence: number;
   redacted: boolean;
   ruleId: string;
+  fileFingerprint: string;
 }
 
 export interface FindingDto {
@@ -79,6 +80,8 @@ export interface GraphNodeDto {
   evidenceIds: string[];
   label: string;
   kind: string;
+  findingIds: string[];
+  opportunityIds: string[];
 }
 
 export interface GraphEdgeDto {
@@ -120,6 +123,7 @@ export interface ArtifactSummaryDto {
   status: "complete" | "partial" | "empty";
   findingCount: number;
   highSeverityCount: number;
+  hasPreviousScan: boolean;
 }
 
 export interface ScanProgressDto {
@@ -130,9 +134,53 @@ export interface ScanProgressDto {
   elapsedMs: number;
 }
 
+export type ThemePreference = "system" | "light" | "dark";
+
 export interface PreferencesDto {
   defaultExclusions: string[];
   reduceMotion: boolean;
+  theme: ThemePreference;
+}
+
+export interface DiffFinding {
+  title: string;
+  summary: string;
+  recommendation: string;
+  severity: Severity;
+  ruleId: string;
+}
+
+export interface DiffMetric {
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface ArtifactDiff {
+  previousScannedAt: string;
+  statusBefore: string;
+  statusAfter: string;
+  findingsAdded: DiffFinding[];
+  findingsResolved: DiffFinding[];
+  dependenciesAdded: string[];
+  dependenciesRemoved: string[];
+  profileChanges: DiffMetric[];
+  evidenceBefore: number;
+  evidenceAfter: number;
+}
+
+export interface PreviewLine {
+  number: number;
+  text: string;
+}
+
+export interface EvidencePreview {
+  relativePath: string;
+  lineStart: number;
+  lineEnd: number;
+  lines: PreviewLine[];
+  truncated: boolean;
+  maskedLines: number;
 }
 
 export type ExportState =
@@ -155,4 +203,5 @@ export interface ArtifactDto {
   dependencies: DependencyDto[];
   profile: ProfileDto | null;
   demo: boolean;
+  hasPreviousScan: boolean;
 }

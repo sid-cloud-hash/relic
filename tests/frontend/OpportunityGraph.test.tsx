@@ -125,7 +125,9 @@ describe("OpportunityGraph", () => {
       label: `Capability ${index}`,
       claimType: "InferredInsight",
       confidence: 0.7,
-      evidenceIds: ["evidence-test"]
+      evidenceIds: ["evidence-test"],
+      findingIds: [],
+      opportunityIds: []
     }));
     const graph = {
       nodes: [artifactFixture.graph.nodes[0], ...capabilities],

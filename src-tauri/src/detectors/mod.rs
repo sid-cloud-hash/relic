@@ -560,32 +560,61 @@ fn is_generated_text(file: &DiscoveredFile) -> bool {
         || name == "package-lock.json"
 }
 
+/// File names that are credential-bearing by convention. Preview never reads
+/// these because a bounded snippet could still disclose a working secret.
+pub(crate) fn is_credential_file_name(relative_path: &str) -> bool {
+    let name = relative_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(relative_path)
+        .to_lowercase();
+    is_secret_key_file_name(&name)
+        || name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".env")
+        || name.contains(".env.")
+}
+
+fn is_secret_key_file_name(name: &str) -> bool {
+    name.ends_with(".pem")
+        || name.ends_with(".key")
+        || name.ends_with(".p12")
+        || name.ends_with(".pfx")
+        || matches!(
+            name,
+            "id_rsa"
+                | "id_ed25519"
+                | "id_ecdsa"
+                | ".npmrc"
+                | ".pypirc"
+                | ".netrc"
+                | ".pgpass"
+                | ".git-credentials"
+                | ".htpasswd"
+                | "credentials"
+                | "secrets.yaml"
+                | "secrets.yml"
+                | "service-account.json"
+        )
+}
+
+/// True when the detector's credential heuristics would flag this line. The
+/// preview reader uses it to mask the whole line rather than risk copying a
+/// value that another pattern does not happen to match.
+pub(crate) fn line_contains_credential(line: &str) -> bool {
+    embedded_secret_regex().is_match(line)
+        || literal_secret_assignment(line)
+        || unquoted_secret_assignment(line)
+        || secret_assignment_regex().is_match(line)
+}
+
 struct SecretDetector;
 
 impl Detector for SecretDetector {
     fn detect(&self, context: &DetectorContext<'_>) -> Vec<Evidence> {
         let file = context.file;
         let name = file_name_lower(file);
-        let is_key_file = name.ends_with(".pem")
-            || name.ends_with(".key")
-            || name.ends_with(".p12")
-            || name.ends_with(".pfx")
-            || matches!(
-                name.as_str(),
-                "id_rsa"
-                    | "id_ed25519"
-                    | "id_ecdsa"
-                    | ".npmrc"
-                    | ".pypirc"
-                    | ".netrc"
-                    | ".pgpass"
-                    | ".git-credentials"
-                    | ".htpasswd"
-                    | "credentials"
-                    | "secrets.yaml"
-                    | "secrets.yml"
-                    | "service-account.json"
-            );
+        let is_key_file = is_secret_key_file_name(&name);
         let is_env_file = name == ".env"
             || name.starts_with(".env.")
             || name.ends_with(".env")

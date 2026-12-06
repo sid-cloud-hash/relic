@@ -17,6 +17,7 @@ use crate::discovery::{
     discover_with_options, ScanCancellation, ScanError, ScanLimits, ScanOptions, ScanPhase,
     ScanProgress,
 };
+use crate::domain::diff::{self, ArtifactDiff};
 use crate::domain::model::{
     Artifact, ArtifactSummary, Dependency, Evidence, Finding, ProjectProfile, ScanStatus,
 };
@@ -27,6 +28,7 @@ use crate::persistence::sqlite::{SqliteStore, StoreError};
 use crate::services::preferences::{
     load_preferences, save_preferences, validate_preferences, Preferences,
 };
+use crate::services::preview::{self, EvidencePreview};
 
 const INVALID_SOURCE: &str = "InvalidSource";
 const INACCESSIBLE_SOURCE: &str = "InaccessibleSource";
@@ -226,9 +228,19 @@ impl ArchaeologyService {
         );
 
         check_cancelled(cancelled)?;
-        let store = self.store()?;
+        let mut store = self.store()?;
+        let identity = source_identity(&root, &store);
+        if let Some((locator, key)) = &identity {
+            let used_at = now_rfc3339();
+            store
+                .remember_source_identity(locator, key, &used_at)
+                .map_err(|_| storage_failure())?;
+        }
         store
-            .save_artifact(&artifact)
+            .save_artifact_with_source_key(
+                &artifact,
+                identity.as_ref().map(|(_, key)| key.as_str()),
+            )
             .map_err(|_| storage_failure())?;
         if cancelled.is_some_and(ScanCancellation::is_cancelled) {
             store
@@ -245,6 +257,53 @@ impl ArchaeologyService {
             .map_err(|_| storage_failure())
     }
 
+    /// Compares one stored scan with the immediately older scan of the same
+    /// folder. The link uses the random source key, so no path is persisted or
+    /// returned.
+    pub fn has_previous_scan(&self, id: Uuid) -> Result<bool, AppError> {
+        self.store()?
+            .previous_artifact_id(&id)
+            .map(|previous| previous.is_some())
+            .map_err(|_| storage_failure())
+    }
+
+    pub fn compare_artifact(&self, id: Uuid) -> Result<Option<ArtifactDiff>, AppError> {
+        let store = self.store()?;
+        let Some(current) = store.get_artifact(&id).map_err(|_| storage_failure())? else {
+            return Err(AppError::new(
+                "NotFound",
+                "The requested artifact was not found.",
+            ));
+        };
+        let Some(previous_id) = store
+            .previous_artifact_id(&id)
+            .map_err(|_| storage_failure())?
+        else {
+            return Ok(None);
+        };
+        let Some(previous) = store
+            .get_artifact(&previous_id)
+            .map_err(|_| storage_failure())?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(diff::compare(&previous, &current)))
+    }
+
+    pub fn preview_evidence(
+        &self,
+        root: &Path,
+        artifact_id: Uuid,
+        evidence_id: Uuid,
+    ) -> Result<EvidencePreview, AppError> {
+        let store = self.store()?;
+        let artifact = store
+            .get_artifact(&artifact_id)
+            .map_err(|_| storage_failure())?
+            .ok_or_else(|| AppError::new("NotFound", "The requested artifact was not found."))?;
+        preview::read_preview(root, &artifact, evidence_id)
+    }
+
     pub fn list_artifact_summaries(&self) -> Result<Vec<ArtifactSummary>, AppError> {
         self.store()?
             .list_artifact_summaries()
@@ -254,7 +313,8 @@ impl ArchaeologyService {
     /// Removes one artifact and its source row. The inspected folder is not
     /// modified: RE.LIC only ever read from it.
     pub fn delete_artifact(&self, id: Uuid) -> Result<(), AppError> {
-        match self.store()?.delete_artifact(&id) {
+        let mut store = self.store()?;
+        match store.delete_artifact(&id) {
             Ok(()) => Ok(()),
             Err(StoreError::NotFound) => Err(AppError::new(
                 "NotFound",
@@ -273,8 +333,8 @@ impl ArchaeologyService {
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<(), AppError> {
         validate_preferences(preferences)
             .map_err(|message| AppError::new("InvalidPreferences", &message))?;
-        let store = self.store()?;
-        save_preferences(&store, preferences)
+        let mut store = self.store()?;
+        save_preferences(&mut store, preferences)
             .map_err(|_| AppError::new("StorageFailure", "Preferences could not be saved."))
     }
 
@@ -291,6 +351,39 @@ impl ArchaeologyService {
             true,
         )
     }
+}
+
+/// Stable, non-reversible folder locator. Two FNV passes widen the digest; the
+/// path itself is never stored. Windows paths are compared case-insensitively.
+fn path_locator(canonical: &Path) -> String {
+    let raw = canonical.to_string_lossy();
+    let normalized = if cfg!(windows) {
+        raw.to_lowercase()
+    } else {
+        raw.to_string()
+    };
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut first = FNV_OFFSET;
+    let mut second = FNV_OFFSET ^ 0x9e37_79b9_7f4a_7c15;
+    for byte in normalized.as_bytes() {
+        first ^= u64::from(*byte);
+        first = first.wrapping_mul(FNV_PRIME);
+        second = second.wrapping_add(u64::from(*byte));
+        second = second.wrapping_mul(FNV_PRIME);
+    }
+    format!("{first:016x}{second:016x}")
+}
+
+fn source_identity(root: &Path, store: &SqliteStore) -> Option<(String, String)> {
+    let canonical = std::fs::canonicalize(root).ok()?;
+    let locator = path_locator(&canonical);
+    let key = store
+        .source_key_for_locator(&locator)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    Some((locator, key))
 }
 
 fn validate_source(root: &Path) -> Result<String, AppError> {
@@ -436,7 +529,9 @@ fn assemble_artifact(
     let graph = rules::build_opportunity_graph(&capabilities, &findings, &opportunities);
     let resurrections = opportunities
         .iter()
-        .map(|opportunity| rules::build_resurrection(opportunity, &capabilities, &evidence))
+        .map(|opportunity| {
+            rules::build_resurrection(opportunity, &capabilities, &findings, &evidence)
+        })
         .collect();
 
     Artifact {

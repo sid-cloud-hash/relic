@@ -30,6 +30,7 @@ export function HomeScreen({
   onExcavate,
   onOpenDemo,
   onOpenArtifact,
+  onRescanArtifact,
   onDeleteArtifact
 }: {
   artifacts: ArtifactSummaryDto[];
@@ -39,6 +40,7 @@ export function HomeScreen({
   onExcavate: () => void;
   onOpenDemo: () => void;
   onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
+  onRescanArtifact?: (artifact: ArtifactSummaryDto) => void;
   onDeleteArtifact: (artifact: ArtifactSummaryDto) => void;
 }): JSX.Element {
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -117,6 +119,10 @@ export function HomeScreen({
         </div>
         <p className="home-demo-note">
           The demo specimen is structured sample data and never reads a folder.
+        </p>
+        <p className="drop-hint">
+          Drag a folder anywhere on this window to scan it. The path stays inside the app
+          process; only an opaque token reaches the interface.
         </p>
       </section>
 
@@ -211,6 +217,9 @@ export function HomeScreen({
                         {formatCount(artifact.highSeverityCount)} high impact
                       </span>
                     ) : null}
+                    {artifact.hasPreviousScan ? (
+                      <span className="vault-history">Previous scan available</span>
+                    ) : null}
                   </span>
                 </button>
                 {pendingDeleteId === artifact.id ? (
@@ -248,21 +257,33 @@ export function HomeScreen({
                     </span>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    aria-label={`Delete ${artifact.sourceName}`}
-                    ref={(node) => {
-                      if (node) {
-                        deleteTriggers.current.set(artifact.id, node);
-                      } else {
-                        deleteTriggers.current.delete(artifact.id);
-                      }
-                    }}
-                    onClick={() => setPendingDeleteId(artifact.id)}
-                  >
-                    Delete
-                  </button>
+                  <span className="vault-actions">
+                    {artifact.hasPreviousScan ? (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        aria-label={`Rescan and compare ${artifact.sourceName}`}
+                        onClick={() => onRescanArtifact?.(artifact)}
+                      >
+                        Rescan &amp; compare
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      aria-label={`Delete ${artifact.sourceName}`}
+                      ref={(node) => {
+                        if (node) {
+                          deleteTriggers.current.set(artifact.id, node);
+                        } else {
+                          deleteTriggers.current.delete(artifact.id);
+                        }
+                      }}
+                      onClick={() => setPendingDeleteId(artifact.id)}
+                    >
+                      Delete
+                    </button>
+                  </span>
                 )}
               </li>
             ))}

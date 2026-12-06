@@ -22,6 +22,7 @@ pub struct AppState {
     scan_sequence: Arc<AtomicU64>,
     cancelled_through: Arc<AtomicU64>,
     source_tokens: Mutex<SourceTokens>,
+    pending_drop: Mutex<Option<PathBuf>>,
 }
 
 /// The renderer receives an opaque token for a folder chosen in the native
@@ -42,7 +43,36 @@ impl AppState {
             scan_sequence: Arc::new(AtomicU64::new(0)),
             cancelled_through: Arc::new(AtomicU64::new(0)),
             source_tokens: Mutex::new(SourceTokens::default()),
+            pending_drop: Mutex::new(None),
         }
+    }
+
+    /// Records a folder dropped onto the window. The path stays here; the
+    /// renderer polls [`take_dropped_source`] and receives an opaque token
+    /// instead. Anything other than exactly one existing folder is ignored.
+    pub fn stage_drop(&self, paths: &[PathBuf]) -> bool {
+        let [path] = paths else {
+            return false;
+        };
+        if !path.is_absolute() || !path.is_dir() {
+            return false;
+        }
+        let mut pending = self
+            .pending_drop
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *pending = Some(path.clone());
+        true
+    }
+
+    /// Exchanges the staged folder, if any, for a fresh source token.
+    pub fn take_dropped_source(&self) -> Option<String> {
+        let path = self
+            .pending_drop
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        Some(self.register_source(path))
     }
 
     /// Issues a fresh handle for one picker selection. The token is a random

@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsScreen } from "@/features/settings/SettingsScreen";
 
-const basePreferences = { defaultExclusions: [], reduceMotion: false };
+const basePreferences = { defaultExclusions: [], reduceMotion: false, theme: "system" as const };
 
 describe("SettingsScreen", () => {
   it("explains that preferences stay on this device", () => {
@@ -25,7 +25,7 @@ describe("SettingsScreen", () => {
     const onSave = vi.fn();
     render(
       <SettingsScreen
-        preferences={{ defaultExclusions: ["dist"], reduceMotion: false }}
+        preferences={{ defaultExclusions: ["dist"], reduceMotion: false, theme: "system" }}
         state="ready"
         error={null}
         onSave={onSave}
@@ -40,7 +40,8 @@ describe("SettingsScreen", () => {
 
     expect(onSave).toHaveBeenCalledWith({
       defaultExclusions: ["dist", "target"],
-      reduceMotion: true
+      reduceMotion: true,
+      theme: "system"
     });
   });
 
@@ -112,7 +113,8 @@ describe("SettingsScreen", () => {
 
     expect(onSave).toHaveBeenCalledWith({
       defaultExclusions: ["x".repeat(128), "packages/app/build"],
-      reduceMotion: false
+      reduceMotion: false,
+      theme: "system"
     });
   });
 

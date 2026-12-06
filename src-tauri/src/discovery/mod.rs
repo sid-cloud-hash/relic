@@ -608,16 +608,22 @@ fn emit_progress(
 /// Stable, non-reversible fingerprint for evidence rows. It deliberately uses
 /// only the relative path and size, never file content or a secret value.
 pub fn file_fingerprint(file: &DiscoveredFile) -> String {
+    fingerprint_for(&file.relative_path, file.size_bytes)
+}
+
+/// Same fingerprint derivation for callers that only know a relative path and
+/// a current size, such as the bounded preview reader verifying that the file
+/// has not changed since the scan.
+pub fn fingerprint_for(relative_path: &str, size_bytes: u64) -> String {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
     let mut hash = FNV_OFFSET;
-    for byte in file
-        .relative_path
+    for byte in relative_path
         .as_bytes()
         .iter()
         .copied()
-        .chain(file.size_bytes.to_le_bytes().iter().copied())
+        .chain(size_bytes.to_le_bytes().iter().copied())
     {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(FNV_PRIME);

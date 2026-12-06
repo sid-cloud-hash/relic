@@ -15,5 +15,7 @@ src-tauri/icons/*.icns
 # Packaged binaries stay out of Git; build them with `npm run tauri build`
 release/*.exe
 release/*.zip
+release/*.json
+release/*.cdx.*
 release/RELIC-*-windows-x64/
 release/SHA256SUMS.txt

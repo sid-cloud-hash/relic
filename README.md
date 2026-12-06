@@ -201,6 +201,8 @@ returns only the saved file name.
   packaged app.
 - [release/RELEASE-NOTES-0.2.0.md](release/RELEASE-NOTES-0.2.0.md) — what
   changed in 0.2.0 and the verification status of this release.
+- [docs/RELEASE-POLICY.md](docs/RELEASE-POLICY.md) — unsigned-preview terms,
+  v1.0.0 release gates, signing, SBOM, and update policy.
 - [docs/superpowers/specs](docs/superpowers/specs/2026-09-22-relic-phase-0-design.md)
   and [plans](docs/superpowers/plans/2026-09-22-relic-local-mvp.md) — the
   binding design and delivery plan.
@@ -242,5 +244,5 @@ returns only the saved file name.
 
 ## License
 
-No license has been chosen for this project yet. All rights are reserved by the
-author until a license is added.
+RE.LIC is proprietary. See [LICENSE](LICENSE) for the current terms. No open
+source license is granted by this repository.

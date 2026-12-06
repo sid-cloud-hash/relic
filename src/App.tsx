@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import { AppShell, type Crumb } from "./app/AppShell";
 import type {
+  ArtifactDiff,
   ArtifactDto,
   ArtifactSummaryDto,
   ExportState,
@@ -47,12 +48,18 @@ export default function App() {
   const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
   const [preferences, setPreferences] = useState<PreferencesDto>({
     defaultExclusions: [],
-    reduceMotion: false
+    reduceMotion: false,
+    theme: "system"
   });
   const [preferenceState, setPreferenceState] = useState<"loading" | "ready" | "saving">(
     "loading"
   );
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
+  const [diffResult, setDiffResult] = useState<{
+    artifactId: string;
+    diff: ArtifactDiff | null;
+  } | null>(null);
+  const [sourceTokens, setSourceTokens] = useState<Map<string, string>>(() => new Map());
   const openRequest = useRef(0);
   const scanRequest = useRef(0);
   const vaultRequest = useRef(0);
@@ -107,7 +114,8 @@ export default function App() {
     document.documentElement.dataset.reducedMotion = preferences.reduceMotion
       ? "true"
       : "false";
-  }, [preferences.reduceMotion]);
+    document.documentElement.dataset.theme = preferences.theme;
+  }, [preferences.reduceMotion, preferences.theme]);
 
   const startScan = (sourceToken: string, exclusions: string[] = []) => {
     const request = scanRequest.current + 1;
@@ -120,11 +128,16 @@ export default function App() {
     setExcavation({ kind: "running" });
     setScanProgress(null);
     tauriApi
-      .scanSource(sourceToken, exclusions)
+      .scanSource(sourceToken, exclusions, (progress) => {
+        if (request === scanRequest.current) {
+          setScanProgress(progress);
+        }
+      })
       .then((artifact) => {
         if (request !== scanRequest.current) {
           return;
         }
+        setSourceTokens((current) => new Map(current).set(artifact.id, sourceToken));
         const summary: ArtifactSummaryDto = {
           id: artifact.id,
           sourceName: artifact.sourceName,
@@ -133,7 +146,8 @@ export default function App() {
           findingCount: artifact.findings.length,
           highSeverityCount: artifact.findings.filter(
             (finding) => finding.severity === "high"
-          ).length
+          ).length,
+          hasPreviousScan: artifact.hasPreviousScan
         };
         // Invalidate any vault list still in flight: its snapshot predates
         // this artifact and must not replace the prepended result.
@@ -153,32 +167,68 @@ export default function App() {
       });
   };
 
+  // A dropped folder is staged in Rust. Polling is the only way the renderer
+  // learns about it, and it receives an opaque token rather than the path.
   useEffect(() => {
-    if (view.kind !== "excavating") {
+    if (view.kind === "excavating") {
       return;
     }
     let active = true;
-    let unlisten: (() => void) | null = null;
-    tauriApi
-      .onScanProgress((progress) => {
-        if (active) {
-          setScanProgress(progress);
-        }
-      })
-      .then((stop) => {
-        if (active) {
-          unlisten = stop;
-        } else {
-          stop();
-        }
-      })
-      .catch(() => undefined);
+    const poll = () => {
+      tauriApi
+        .takeDroppedSource()
+        .then((token) => {
+          if (active && token) {
+            startScan(token, preferences.defaultExclusions);
+          }
+        })
+        .catch(() => undefined);
+    };
+    const timer = window.setInterval(poll, 900);
     return () => {
       active = false;
-      unlisten?.();
+      window.clearInterval(timer);
     };
-    // `scanRun` re-subscribes for a retry that keeps the same view kind.
-  }, [view.kind, scanRun]);
+    // `view.kind` restarts polling when a scan view ends; preferences feed the
+    // default exclusions for the dropped scan.
+  }, [view.kind, preferences.defaultExclusions]);
+
+  const activeArtifact =
+    view.kind === "artifact" || view.kind === "resurrection" ? view.artifact : null;
+  const activeArtifactId = activeArtifact?.id ?? null;
+  const activeHasPreviousScan = activeArtifact?.hasPreviousScan ?? false;
+  const diff =
+    activeArtifactId && diffResult?.artifactId === activeArtifactId
+      ? diffResult.diff
+      : null;
+  const diffState: "idle" | "loading" | "ready" =
+    !activeArtifactId || !activeHasPreviousScan
+      ? "idle"
+      : diffResult?.artifactId === activeArtifactId
+        ? "ready"
+        : "loading";
+
+  useEffect(() => {
+    if (!activeArtifactId || !activeHasPreviousScan) {
+      return;
+    }
+    let active = true;
+    tauriApi
+      .compareArtifact(activeArtifactId)
+      .then((result) => {
+        if (active) {
+          setDiffResult({ artifactId: activeArtifactId, diff: result });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setDiffResult({ artifactId: activeArtifactId, diff: null });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeArtifactId, activeHasPreviousScan]);
 
   const cancelExcavation = () => {
     // Advancing the request counter makes a late scan result stale, so a
@@ -255,6 +305,22 @@ export default function App() {
           setVaultError("The local artifact vault couldn’t be read.");
           setVaultLoading(false);
         }
+      });
+  };
+
+  const rescanArtifact = (summary: ArtifactSummaryDto) => {
+    setHomeNotice(null);
+    tauriApi
+      .selectSourceDirectory()
+      .then((token) => {
+        if (token) {
+          startScan(token, preferences.defaultExclusions);
+        } else {
+          setHomeNotice(`Rescan of ${summary.sourceName} was cancelled.`);
+        }
+      })
+      .catch(() => {
+        setHomeNotice("The folder picker couldn’t be opened.");
       });
   };
 
@@ -366,6 +432,7 @@ export default function App() {
             }}
             onOpenDemo={openDemo}
             onOpenArtifact={openArtifact}
+            onRescanArtifact={rescanArtifact}
             onDeleteArtifact={deleteArtifact}
           />
         </div>
@@ -415,6 +482,8 @@ export default function App() {
           <ArtifactReport
             artifact={view.artifact}
             exportState={exportState}
+            diff={diff}
+            diffState={diffState}
             onExport={() => exportArtifact(view.artifact)}
             onSelectOpportunity={(opportunityId) =>
               setView({ kind: "resurrection", artifact: view.artifact, opportunityId })
@@ -428,6 +497,10 @@ export default function App() {
             <OpportunityGraph
               graph={view.artifact.graph}
               evidence={view.artifact.evidence}
+              findings={view.artifact.findings}
+              opportunities={view.artifact.opportunities}
+              artifactId={view.artifact.id}
+              sourceToken={sourceTokens.get(view.artifact.id)}
               onSelectOpportunity={(opportunityId) =>
                 setView({ kind: "resurrection", artifact: view.artifact, opportunityId })
               }

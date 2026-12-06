@@ -19,3 +19,9 @@ walkdir = "2"
 regex = "1"
 tauri-plugin-dialog = "2"
 chrono = { version = "0.4", features = ["clock"] }
+
+# The startup-failure dialog runs before the Tauri event loop exists, so the
+# plugin's blocking helper (which posts to the main thread) would deadlock.
+# rfd's synchronous dialog is safe to call directly at that point.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
