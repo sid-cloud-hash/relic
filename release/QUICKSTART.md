@@ -75,15 +75,24 @@ inspectable evidence IDs.
 
 ## Verify the download
 
-From PowerShell in this folder:
+In PowerShell, open the folder containing the downloaded installer or ZIP
+and the accompanying `SHA256SUMS.txt`. Run the line for your download:
 
 ```powershell
 Get-FileHash .\RELIC-0.2.0-windows-x64-setup.exe -Algorithm SHA256
-Get-Content .\SHA256SUMS.txt
+Get-FileHash .\RELIC-0.2.0-windows-x64.zip -Algorithm SHA256
 ```
 
-The hash must match the installer line in `SHA256SUMS.txt`. For the portable
-build, run the same check against `RELIC-0.2.0-windows-x64.exe`.
+Compare the result to the line for that filename in the accompanying
+`SHA256SUMS.txt`. After extracting the ZIP, you can verify the portable app
+against the separate `SHA256SUMS.txt` inside the extracted folder:
+
+```powershell
+Get-FileHash .\RELIC-0.2.0-windows-x64.exe -Algorithm SHA256
+```
+
+A matching checksum checks file integrity; it does not identify the publisher
+or replace a digital signature.
 
 ## Uninstall
 
