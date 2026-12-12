@@ -35,6 +35,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test Windows package checksums with fixtures
+        shell: pwsh
+        run: ./tests/release/windows-package.ps1
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -90,20 +93,7 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           if (-not $installer) { throw "NSIS installer not found" }
-          $root = "release/RELIC-$version-windows-x64"
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
-          Copy-Item src-tauri/target/release/relic.exe "$root/RELIC-$version-windows-x64.exe"
-          Copy-Item release/QUICKSTART.md "$root/QUICKSTART.md"
-          Copy-Item release/USAGE.md "$root/USAGE.md"
-          Copy-Item $installer.FullName "release/RELIC-$version-windows-x64-setup.exe"
-          $setup = "release/RELIC-$version-windows-x64-setup.exe"
-          $portable = "$root/RELIC-$version-windows-x64.exe"
-          @(
-            "$((Get-FileHash $setup).Hash.ToLower())  RELIC-$version-windows-x64-setup.exe"
-            "$((Get-FileHash $portable).Hash.ToLower())  RELIC-$version-windows-x64.exe"
-          ) | Set-Content release/SHA256SUMS.txt
-          Copy-Item release/SHA256SUMS.txt "$root/SHA256SUMS.txt"
-          Compress-Archive -Path "$root/*" -DestinationPath "release/RELIC-$version-windows-x64.zip" -Force
+          ./release/assemble-windows.ps1 -Version $version -PortableExecutable src-tauri/target/release/relic.exe -InstallerExecutable $installer.FullName -ReleaseDirectory release
       - uses: actions/upload-artifact@v4
         with:
           name: relic-windows-x64
