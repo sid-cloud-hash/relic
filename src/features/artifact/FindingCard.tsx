@@ -42,7 +42,7 @@ export function FindingSection({
   findings: FindingDto[];
   evidenceById: Map<string, EvidenceDto>;
   emptyNote?: string;
-}): ReactElement | null {
+}) {
   const [limit, setLimit] = useState(FINDING_PAGE_SIZE);
 
   if (findings.length === 0) {
