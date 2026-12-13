@@ -176,6 +176,42 @@ describe("App demo journey", () => {
     expect(scanSource).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["Settings", "Vault"])(
+    "keeps %s open when a background scan finishes",
+    async (destination) => {
+      listArtifacts
+        .mockResolvedValueOnce([])
+        .mockReturnValue(new Promise(() => undefined));
+      selectSourceDirectory.mockResolvedValue("C:\\specimens\\relic-mini-repo");
+      let resolveScan: (artifact: typeof artifactFixture) => void = () => undefined;
+      scanSource.mockReturnValue(
+        new Promise((resolve) => {
+          resolveScan = resolve;
+        })
+      );
+      render(<App />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+      fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
+      expect(await screen.findByRole("button", { name: "Cancel scan" })).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: destination }));
+
+      await act(async () => {
+        resolveScan(artifactFixture);
+      });
+
+      expect(screen.queryByRole("heading", { name: /evidence from relic-mini-repo/i })).toBeNull();
+      if (destination === "Settings") {
+        expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "Vault" }));
+      }
+      expect(screen.getByRole("heading", { name: "Local artifacts" })).toBeVisible();
+      // The Vault refresh is unresolved, so this row must come from the scan result.
+      expect(screen.getByRole("button", { name: /^relic-mini-repo / })).toBeVisible();
+      expect(cancelScan).not.toHaveBeenCalled();
+    }
+  );
+
   it("refreshes the vault when returning from a scan", async () => {
     listArtifacts.mockResolvedValueOnce([]).mockResolvedValue([artifactSummaryFixture]);
     selectSourceDirectory.mockResolvedValue("C:\\specimens\\relic-mini-repo");

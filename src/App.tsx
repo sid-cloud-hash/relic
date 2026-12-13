@@ -144,7 +144,10 @@ export default function App() {
         ]);
         setVaultError(null);
         setVaultLoading(false);
-        setView({ kind: "artifact", artifact });
+        // A scan can finish in the background without changing the selected view.
+        setView((current) =>
+          current.kind === "excavating" ? { kind: "artifact", artifact } : current
+        );
       })
       .catch((error) => {
         if (request === scanRequest.current) {
