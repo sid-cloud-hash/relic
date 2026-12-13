@@ -1,136 +1,51 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import { AppShell, type Crumb } from "./app/AppShell";
-import type {
-  ArtifactDiff,
-  ArtifactDto,
-  ArtifactSummaryDto,
-  ExportState,
-  PreferencesDto,
-  ScanProgressDto
-} from "./app/model";
+import { errorCode } from "./app/errors";
+import type { ArtifactDto, ArtifactSummaryDto, ExportState, ScanProgressDto } from "./app/model";
+import type { AppView } from "./app/view";
+import { ResurrectionView } from "./app/ResurrectionView";
 import { tauriApi } from "./app/tauri";
+import { useArtifactDiff } from "./app/useArtifactDiff";
+import { useDroppedSource } from "./app/useDroppedSource";
+import { usePreferences } from "./app/usePreferences";
+import { useVault } from "./app/useVault";
 import { ArtifactReport } from "./features/artifact/ArtifactReport";
 import { ExcavationScreen, type ExcavationState } from "./features/excavation/ExcavationScreen";
 import { SourceConsent } from "./features/excavation/SourceConsent";
 import { HomeScreen } from "./features/home/HomeScreen";
-import { ResurrectionPlan } from "./features/resurrection/ResurrectionPlan";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { parseExclusions } from "./lib/exclusions";
-import type { Callback } from "./lib/callback";
 
-export const THEME_CACHE_KEY = "relic-theme";
-
-export type AppView =
-  | { kind: "home" }
-  | { kind: "consent" }
-  | { kind: "settings" }
-  | { kind: "excavating"; sourceToken: string; exclusions: string[] }
-  | { kind: "artifact"; artifact: ArtifactDto }
-  | { kind: "resurrection"; artifact: ArtifactDto; opportunityId: string };
-
-function errorCode(error: unknown): string {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && code.length > 0) {
-      return code;
-    }
-  }
-  return "Unknown";
-}
+export { THEME_CACHE_KEY } from "./app/usePreferences";
+export type { AppView } from "./app/view";
 
 export default function App() {
   const [view, setView] = useState<AppView>({ kind: "home" });
-  const [artifacts, setArtifacts] = useState<ArtifactSummaryDto[]>([]);
-  const [vaultLoading, setVaultLoading] = useState(true);
-  const [vaultError, setVaultError] = useState<string | null>(null);
+  const {
+    artifacts,
+    setArtifacts,
+    vaultLoading,
+    setVaultLoading,
+    vaultError,
+    setVaultError,
+    refreshVault,
+    invalidateVault
+  } = useVault();
+  const { preferences, preferenceState, preferenceError, setPreferenceError, savePreferences } =
+    usePreferences();
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
   const [excavation, setExcavation] = useState<ExcavationState>({ kind: "running" });
   const [scanProgress, setScanProgress] = useState<ScanProgressDto | null>(null);
   const [scanRun, setScanRun] = useState(0);
   const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
-  const [preferences, setPreferences] = useState<PreferencesDto>({
-    defaultExclusions: [],
-    reduceMotion: false,
-    theme: "system"
-  });
-  const [preferenceState, setPreferenceState] = useState<"loading" | "ready" | "saving">(
-    "loading"
-  );
-  const [preferenceError, setPreferenceError] = useState<string | null>(null);
-  const [diffResult, setDiffResult] = useState<{
-    artifactId: string;
-    diff: ArtifactDiff | null;
-    failed: boolean;
-  } | null>(null);
   const [sourceTokens, setSourceTokens] = useState<Map<string, string>>(() => new Map());
   // The skip list typed on the New scan screen; null until edited, so the
   // saved defaults apply. Dropped folders and rescans use it too.
   const [skipText, setSkipText] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
-  const dropHandler = useRef<Callback<[token: string]>>(() => undefined);
   const openRequest = useRef(0);
   const scanRequest = useRef(0);
-  const vaultRequest = useRef(0);
   const exportRequest = useRef(0);
-
-  useEffect(() => {
-    const request = vaultRequest.current + 1;
-    vaultRequest.current = request;
-    let active = true;
-    tauriApi
-      .listArtifacts()
-      .then((items) => {
-        if (active && request === vaultRequest.current) {
-          setArtifacts(items);
-          setVaultError(null);
-          setVaultLoading(false);
-        }
-      })
-      .catch(() => {
-        if (active && request === vaultRequest.current) {
-          setVaultError("Saved reports couldn’t be read.");
-          setVaultLoading(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    tauriApi
-      .getPreferences()
-      .then((loaded) => {
-        if (active) {
-          setPreferences(loaded);
-          setPreferenceState("ready");
-        }
-      })
-      .catch(() => {
-        // Defaults keep the app usable when the local store cannot answer.
-        if (active) {
-          setPreferenceState("ready");
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.dataset.reducedMotion = preferences.reduceMotion
-      ? "true"
-      : "false";
-    document.documentElement.dataset.theme = preferences.theme;
-    if (preferenceState !== "loading") {
-      try {
-        window.localStorage.setItem(THEME_CACHE_KEY, preferences.theme);
-      } catch {
-        // The cache only avoids a flash on start-up.
-      }
-    }
-  }, [preferences.reduceMotion, preferences.theme, preferenceState]);
 
   const skipEntries = () => parseExclusions(skipText ?? preferences.defaultExclusions.join("\n"));
 
@@ -169,7 +84,7 @@ export default function App() {
         };
         // Invalidate any vault list still in flight: its snapshot predates
         // this artifact and must not replace the prepended result.
-        vaultRequest.current += 1;
+        invalidateVault();
         setArtifacts((current) => [
           summary,
           ...current.filter((item) => item.id !== artifact.id)
@@ -190,78 +105,18 @@ export default function App() {
 
   const scanRunning = view.kind === "excavating" && excavation.kind === "running";
 
-  // Keeps the poller below on the latest state without restarting its timer.
-  useEffect(() => {
-    dropHandler.current = (token) => {
-      if (scanRunning) {
-        // Taking the token clears the staged drop, so it is simply discarded.
-        setScanNotice("A scan is already running.");
-        return;
-      }
-      startScan(token, skipEntries());
-    };
+  useDroppedSource((token) => {
+    if (scanRunning) {
+      // Taking the token clears the staged drop, so it is simply discarded.
+      setScanNotice("A scan is already running.");
+      return;
+    }
+    startScan(token, skipEntries());
   });
-
-  // A dropped folder is staged in Rust. Polling is the only way the renderer
-  // learns about it, and it receives an opaque token rather than the path.
-  // shortcut: drops of a file or several folders are ignored in Rust without a
-  // signal, so no "Drop one folder" notice is possible; add one if Rust reports it.
-  useEffect(() => {
-    let active = true;
-    const timer = window.setInterval(() => {
-      tauriApi
-        .takeDroppedSource()
-        .then((token) => {
-          if (active && token) {
-            dropHandler.current(token);
-          }
-        })
-        .catch(() => undefined);
-    }, 900);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, []);
 
   const activeArtifact =
     view.kind === "artifact" || view.kind === "resurrection" ? view.artifact : null;
-  const activeArtifactId = activeArtifact?.id ?? null;
-  const activeHasPreviousScan = activeArtifact?.hasPreviousScan ?? false;
-  const diff =
-    activeArtifactId && diffResult?.artifactId === activeArtifactId
-      ? diffResult.diff
-      : null;
-  const diffState: "idle" | "loading" | "ready" | "error" =
-    !activeArtifactId || !activeHasPreviousScan
-      ? "idle"
-      : diffResult?.artifactId !== activeArtifactId
-        ? "loading"
-        : diffResult.failed
-          ? "error"
-          : "ready";
-
-  useEffect(() => {
-    if (!activeArtifactId || !activeHasPreviousScan) {
-      return;
-    }
-    let active = true;
-    tauriApi
-      .compareArtifact(activeArtifactId)
-      .then((result) => {
-        if (active) {
-          setDiffResult({ artifactId: activeArtifactId, diff: result, failed: false });
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setDiffResult({ artifactId: activeArtifactId, diff: null, failed: true });
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeArtifactId, activeHasPreviousScan]);
+  const { diff, diffState } = useArtifactDiff(activeArtifact);
 
   const cancelExcavation = () => {
     // Advancing the request counter makes a late scan result stale, so a
@@ -319,27 +174,6 @@ export default function App() {
       });
   };
 
-  const refreshVault = () => {
-    const request = vaultRequest.current + 1;
-    vaultRequest.current = request;
-    setVaultLoading(true);
-    setVaultError(null);
-    tauriApi
-      .listArtifacts()
-      .then((items) => {
-        if (request === vaultRequest.current) {
-          setArtifacts(items);
-          setVaultError(null);
-          setVaultLoading(false);
-        }
-      })
-      .catch(() => {
-        if (request === vaultRequest.current) {
-          setVaultError("Saved reports couldn’t be read.");
-          setVaultLoading(false);
-        }
-      });
-  };
 
   // A folder picked this session can be scanned again directly. Otherwise the
   // renderer has no way back to the folder, so the picker opens for it.
@@ -369,13 +203,13 @@ export default function App() {
   };
 
   const deleteArtifact = (summary: ArtifactSummaryDto) => {
-    vaultRequest.current += 1;
+    invalidateVault();
     tauriApi
       .deleteArtifact(summary.id)
       .then(() => {
         // Invalidate a vault list that started before the delete: its snapshot
         // still contains the removed row.
-        vaultRequest.current += 1;
+        invalidateVault();
         setArtifacts((current) => current.filter((item) => item.id !== summary.id));
         setVaultLoading(false);
         setHomeNotice("Report deleted from this PC.");
@@ -412,20 +246,6 @@ export default function App() {
     setView({ kind: "settings" });
   };
 
-  const savePreferences = (next: PreferencesDto) => {
-    setPreferenceState("saving");
-    setPreferenceError(null);
-    tauriApi
-      .savePreferences(next)
-      .then(() => {
-        setPreferences(next);
-        setPreferenceState("ready");
-      })
-      .catch(() => {
-        setPreferenceError("Preferences couldn’t be saved.");
-        setPreferenceState("ready");
-      });
-  };
 
   const goHome = () => {
     openRequest.current += 1;
@@ -542,52 +362,18 @@ export default function App() {
         </div>
       );
       break;
-    case "resurrection": {
-      const plans = view.artifact.resurrections;
-      const plan = plans.find((resurrection) => resurrection.opportunityId === view.opportunityId);
-      const planIndex = plan ? plans.indexOf(plan) : -1;
-      const previousPlan = planIndex > 0 ? plans[planIndex - 1] : undefined;
-      const nextPlan =
-        planIndex >= 0 && planIndex < plans.length - 1 ? plans[planIndex + 1] : undefined;
-      const openPlan = (opportunityId: string) => {
-        setView({ kind: "resurrection", artifact: view.artifact, opportunityId });
-      };
-      content = plan ? (
-        <div className="view-stack">
-          <button
-            type="button"
-            className="button button-quiet"
-            onClick={() => { setView({ kind: "artifact", artifact: view.artifact }); }}
-          >
-            Back to report
-          </button>
-          <ResurrectionPlan
-            resurrection={plan}
-            evidence={view.artifact.evidence}
-            demo={view.artifact.demo}
-            onBack={() => { setView({ kind: "artifact", artifact: view.artifact }); }}
-            onPrevious={previousPlan ? () => { openPlan(previousPlan.opportunityId); } : undefined}
-            onNext={nextPlan ? () => { openPlan(nextPlan.opportunityId); } : undefined}
-            previousLabel={previousPlan?.title}
-            nextLabel={nextPlan?.title}
-          />
-        </div>
-      ) : (
-        <section className="placeholder-view" aria-label="Plan unavailable">
-          <p className="eyebrow">Product idea</p>
-          <h1>Plan unavailable</h1>
-          <p className="quiet-note">This plan isn’t part of the saved report.</p>
-          <button
-            type="button"
-            className="button"
-            onClick={() => { setView({ kind: "artifact", artifact: view.artifact }); }}
-          >
-            Back to report
-          </button>
-        </section>
+    case "resurrection":
+      content = (
+        <ResurrectionView
+          artifact={view.artifact}
+          opportunityId={view.opportunityId}
+          onOpenPlan={(opportunityId) => {
+            setView({ kind: "resurrection", artifact: view.artifact, opportunityId });
+          }}
+          onBackToReport={() => { setView({ kind: "artifact", artifact: view.artifact }); }}
+        />
       );
       break;
-    }
   }
 
   const demo =
