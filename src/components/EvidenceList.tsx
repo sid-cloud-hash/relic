@@ -1,5 +1,5 @@
 import { useId, useState, type JSX } from "react";
-import type { EvidenceDto } from "@/app/model";
+import type { EvidenceDto } from "../app/model";
 
 function lineRange(start: number | null, end: number | null): string {
   if (start === null && end === null) {
@@ -11,6 +11,10 @@ function lineRange(start: number | null, end: number | null): string {
     return "—";
   }
   return from === to ? `${from}` : `${from}–${to}`;
+}
+
+export function confidenceLabel(confidence: number): string {
+  return confidence >= 0.8 ? "High" : confidence >= 0.5 ? "Medium" : "Low";
 }
 
 export function EvidenceList({
@@ -30,7 +34,7 @@ export function EvidenceList({
         className="button evidence-toggle"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => { setOpen((current) => !current); }}
       >
         {open ? "Hide evidence" : "Show evidence"}
       </button>
@@ -47,7 +51,7 @@ export function EvidenceList({
               );
             }
             return (
-              <li key={evidenceId} className="evidence-row">
+              <li key={evidenceId} className="evidence-row" title={`Rule: ${item.ruleId}`}>
                 <p className="evidence-path">
                   <span className="evidence-file">{item.relativePath}</span>
                   <span className="evidence-lines">
@@ -58,14 +62,9 @@ export function EvidenceList({
                 <p className="evidence-meta">
                   <span>
                     Confidence{" "}
-                    <span className="evidence-confidence">{item.confidence.toFixed(2)}</span>
+                    <span className="evidence-confidence">{confidenceLabel(item.confidence)}</span>
                   </span>
-                  {item.redacted ? (
-                    <strong className="redacted-marker">Redacted</strong>
-                  ) : (
-                    <span>Not redacted</span>
-                  )}
-                  <span className="evidence-rule">{item.ruleId}</span>
+                  {item.redacted ? <strong className="redacted-marker">Redacted</strong> : null}
                 </p>
               </li>
             );

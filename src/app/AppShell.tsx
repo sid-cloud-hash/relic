@@ -1,7 +1,7 @@
 import type { PropsWithChildren } from "react";
-import { Breadcrumbs, type Crumb } from "@/components/Breadcrumbs";
-import { DemoBadge } from "@/components/DemoBadge";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { Breadcrumbs, type Crumb } from "../components/Breadcrumbs";
+import { DemoBadge } from "../components/DemoBadge";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 
 export type { Crumb };
 
@@ -42,7 +42,7 @@ export function AppShell({
               Settings
             </button>
           ) : null}
-          <p className="product-posture">Local-first archaeology</p>
+          <p className="product-posture">Offline · read-only</p>
         </div>
       </header>
       <main className="app-main" id="main" tabIndex={-1}>

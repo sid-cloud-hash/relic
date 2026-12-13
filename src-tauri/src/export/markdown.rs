@@ -20,12 +20,43 @@ const LIMITATIONS: [&str; 6] = [
     "No source code leaves this machine, and no external service is contacted.",
 ];
 
+/// Repo-derived text is escaped so a name such as `![x](https://host/t.png)`
+/// stays literal and never becomes a live link, image or HTML in a viewer.
 fn inline(value: &str) -> String {
-    value.replace(['\r', '\n'], " ").trim().to_string()
+    // Escaping brackets and angle brackets is enough to stop links, images,
+    // autolinks and raw HTML; a leading `#` would start a heading. Other
+    // characters stay as they are so ordinary text and code stay readable.
+    let mut output = String::with_capacity(value.len());
+    for (index, character) in value.trim().chars().enumerate() {
+        match character {
+            '\r' | '\n' => output.push(' '),
+            '\\' | '[' | ']' | '<' | '>' | '|' => {
+                output.push('\\');
+                output.push(character);
+            }
+            '#' if index == 0 => output.push_str("\\#"),
+            _ => output.push(character),
+        }
+    }
+    output
 }
 
-fn cell(value: &str) -> String {
-    inline(value).replace('|', "\\|")
+/// A code span whose fence is longer than any backtick run inside it, so the
+/// value cannot close the span early.
+fn code_span(value: &str) -> String {
+    let value = value.replace(['\r', '\n'], " ");
+    let longest = value
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if value.starts_with('`') || value.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{value}{pad}{fence}")
 }
 
 fn claim_label(claim_type: ClaimType) -> &'static str {
@@ -51,7 +82,7 @@ fn confidence_label(confidence: f32) -> String {
 }
 
 fn evidence_location(evidence: &Evidence) -> String {
-    let path = inline(&evidence.relative_path);
+    let path = evidence.relative_path.clone();
     match (evidence.line_start, evidence.line_end) {
         (Some(start), Some(end)) if start != end => format!("{path}:{start}-{end}"),
         (Some(start), _) => format!("{path}:{start}"),
@@ -61,8 +92,8 @@ fn evidence_location(evidence: &Evidence) -> String {
 
 fn evidence_line(evidence: &Evidence) -> String {
     format!(
-        "- `{}` — {}",
-        cell(&evidence_location(evidence)),
+        "- {} — {}",
+        code_span(&evidence_location(evidence)),
         inline(&evidence.observation)
     )
 }
@@ -99,9 +130,9 @@ pub fn render_markdown(artifact: &Artifact) -> String {
         .collect();
 
     let mut output = String::new();
-    output.push_str("# RE.LIC artifact report\n\n");
-    let _ = writeln!(output, "**Source:** {}", cell(&artifact.source_name));
-    let _ = writeln!(output, "**Scanned:** {}", cell(&artifact.scanned_at));
+    output.push_str("# RE.LIC health report\n\n");
+    let _ = writeln!(output, "**Source:** {}", inline(&artifact.source_name));
+    let _ = writeln!(output, "**Scanned:** {}", inline(&artifact.scanned_at));
     let _ = writeln!(output, "**Status:** {}", artifact.status.as_str());
     if artifact.demo {
         output.push_str(
@@ -139,10 +170,10 @@ pub fn render_markdown(artifact: &Artifact) -> String {
     let _ = writeln!(output, "- Evidence items: {}", artifact.evidence.len());
     let _ = writeln!(
         output,
-        "- Recovered capabilities: {}",
+        "- What the app does: {} capabilities",
         artifact.capabilities.len()
     );
-    let _ = writeln!(output, "- Opportunities: {}", artifact.opportunities.len());
+    let _ = writeln!(output, "- Product ideas: {}", artifact.opportunities.len());
 
     let mut ranked: Vec<&crate::domain::model::Finding> = artifact
         .findings
@@ -187,7 +218,7 @@ pub fn render_markdown(artifact: &Artifact) -> String {
             }
             let _ = writeln!(output, "### {}\n", severity_label(severity));
             for finding in group {
-                let _ = writeln!(output, "#### {}\n", cell(&finding.title));
+                let _ = writeln!(output, "#### {}\n", inline(&finding.title));
                 let _ = writeln!(
                     output,
                     "Claim type: {} · Confidence: {}",
@@ -209,12 +240,12 @@ pub fn render_markdown(artifact: &Artifact) -> String {
         }
     }
 
-    output.push_str("## Recovered capabilities\n\n");
+    output.push_str("## What the app does\n\n");
     if artifact.capabilities.is_empty() {
-        output.push_str("No capabilities were recovered.\n");
+        output.push_str("No capabilities were identified.\n");
     } else {
         for capability in &artifact.capabilities {
-            let _ = writeln!(output, "### {}\n", cell(&capability.name));
+            let _ = writeln!(output, "### {}\n", inline(&capability.name));
             let _ = writeln!(
                 output,
                 "Claim type: {} · Confidence: {}\n",
@@ -227,12 +258,12 @@ pub fn render_markdown(artifact: &Artifact) -> String {
         }
     }
 
-    output.push_str("## Opportunities\n\n");
+    output.push_str("## Product ideas (experimental)\n\n");
     if artifact.opportunities.is_empty() {
-        output.push_str("No opportunities were recorded.\n");
+        output.push_str("No product ideas were recorded.\n");
     } else {
         for opportunity in &artifact.opportunities {
-            let _ = writeln!(output, "### {}\n", cell(&opportunity.title));
+            let _ = writeln!(output, "### {}\n", inline(&opportunity.title));
             let _ = writeln!(
                 output,
                 "Claim type: {} · Confidence: {}\n",
@@ -258,22 +289,22 @@ pub fn render_markdown(artifact: &Artifact) -> String {
             let _ = writeln!(
                 output,
                 "- {} {} {} ({}; {}) — `{}`",
-                cell(&dependency.ecosystem),
-                cell(&dependency.name),
-                cell(&dependency.version_req),
-                cell(&dependency.scope),
+                inline(&dependency.ecosystem),
+                inline(&dependency.name),
+                inline(&dependency.version_req),
+                inline(&dependency.scope),
                 scope,
-                cell(&dependency.manifest_path)
+                inline(&dependency.manifest_path)
             );
         }
     }
 
-    output.push_str("\n## Resurrection plans\n\n");
+    output.push_str("\n## Product plans\n\n");
     if artifact.resurrections.is_empty() {
-        output.push_str("No resurrection plans were recorded.\n");
+        output.push_str("No product plans were recorded.\n");
     } else {
         for plan in &artifact.resurrections {
-            let _ = writeln!(output, "### {}\n", cell(&plan.title));
+            let _ = writeln!(output, "### {}\n", inline(&plan.title));
             let _ = writeln!(
                 output,
                 "Claim type: {} · Confidence: {}\n",
@@ -385,39 +416,4 @@ pub fn default_file_name(artifact: &Artifact) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::model::Artifact;
-
-    #[test]
-    fn markdown_covers_metadata_findings_evidence_and_limits() {
-        let artifact = Artifact::for_test_with_redacted_secret();
-        let markdown = render_markdown(&artifact);
-        assert!(markdown.starts_with("# RE.LIC artifact report"));
-        assert!(markdown.contains("relic-mini-repo"));
-        assert!(markdown.contains("## Report summary"));
-        assert!(markdown.contains("Detected technology stack"));
-        assert!(markdown.contains("package.json"));
-        assert!(markdown.contains("What this report cannot verify"));
-    }
-
-    #[test]
-    fn markdown_contains_only_the_redacted_marker() {
-        let artifact = Artifact::for_test_with_redacted_secret();
-        let markdown = render_markdown(&artifact);
-        assert!(markdown.contains("Potential credential detected [REDACTED]"));
-        assert!(!markdown.contains("fingerprint-secret"));
-    }
-
-    #[test]
-    fn default_file_name_is_bounded_and_path_free() {
-        let mut artifact = Artifact::for_test_with_redacted_secret();
-        artifact.source_name = "../../Weird\\Name\u{1}".to_string();
-        let name = default_file_name(&artifact);
-        assert!(name.starts_with("relic-"));
-        assert!(name.ends_with(".md"));
-        assert!(!name.contains('/') && !name.contains('\\'));
-        assert!(!name.chars().any(char::is_control));
-        assert!(name.len() <= 80);
-    }
-}
+mod tests;

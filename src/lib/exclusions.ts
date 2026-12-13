@@ -1,14 +1,8 @@
 export const MAX_EXCLUSIONS = 32;
 export const MAX_EXCLUSION_LENGTH = 128;
-export const COMMON_EXCLUSIONS = [
-  "node_modules",
-  ".git",
-  "dist",
-  "build",
-  "target",
-  ".venv",
-  "vendor"
-] as const;
+// Folders the scanner does not skip on its own (dependency and build folders
+// such as node_modules, .git, dist, build, target, .venv and vendor always are).
+export const COMMON_EXCLUSIONS = ["public", "assets", "examples", "out"] as const;
 
 function hasControlCharacter(value: string): boolean {
   return [...value].some((character) => {

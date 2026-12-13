@@ -1,8 +1,8 @@
-import { memo, useState, type JSX } from "react";
-import type { EvidenceDto, FindingDto } from "@/app/model";
-import { ClaimBadge } from "@/components/ClaimBadge";
-import { EvidenceList } from "@/components/EvidenceList";
-import { SeverityBadge } from "@/components/SeverityBadge";
+import { memo, useState, type ReactElement } from "react";
+import type { EvidenceDto, FindingDto } from "../../app/model";
+import { ClaimBadge } from "../../components/ClaimBadge";
+import { EvidenceList } from "../../components/EvidenceList";
+import { SeverityBadge } from "../../components/SeverityBadge";
 import { FINDING_PAGE_SIZE } from "./reportModel";
 
 export const FindingCard = memo(function FindingCard({
@@ -11,7 +11,7 @@ export const FindingCard = memo(function FindingCard({
 }: {
   finding: FindingDto;
   evidenceById: Map<string, EvidenceDto>;
-}): JSX.Element {
+}): ReactElement {
   return (
     <article className="claim-card" data-severity={finding.severity}>
       <header className="claim-card-header">
@@ -42,7 +42,7 @@ export function FindingSection({
   findings: FindingDto[];
   evidenceById: Map<string, EvidenceDto>;
   emptyNote?: string;
-}): JSX.Element | null {
+}) {
   const [limit, setLimit] = useState(FINDING_PAGE_SIZE);
 
   if (findings.length === 0) {
@@ -62,7 +62,7 @@ export function FindingSection({
         <button
           type="button"
           className="button button-quiet"
-          onClick={() => setLimit((current) => current + FINDING_PAGE_SIZE)}
+          onClick={() => { setLimit((current) => current + FINDING_PAGE_SIZE); }}
         >
           Show more findings ({findings.length - limit} remaining)
         </button>

@@ -1,9 +1,10 @@
 # RE.LIC 0.3.0 — Windows quick start
 
-RE.LIC is a local-first desktop app for **product archaeology**. Point it at a
-project folder; it reads the folder **read-only** — it never runs your code,
-package scripts, Git hooks, or network requests — and produces an
-evidence-linked report, an opportunity graph, and a resurrection plan.
+RE.LIC is a local, read-only **code health check**. Point it at a project
+folder, including an app built quickly with AI coding tools; it reads the
+folder **read-only** — it never runs your code, package scripts, Git hooks, or
+network requests — and produces an evidence-linked health report with a
+health score, the top issues, possible leaked credentials and a fix-it plan.
 
 Everything stays on your device. No account, no cloud, no remote AI.
 
@@ -45,33 +46,36 @@ No Rust, Node.js, or other runtime is required to run this package.
 
 ## First run
 
-Choose **Open demo specimen** to explore the interface without reading any
-files, or **Excavate a folder** to scan a real project after the consent
-screen.
+Choose **View a sample report** to explore the interface without reading any
+files, or **Scan a folder** to check a real project from the **New scan**
+screen. Dependency and build folders such as `node_modules`, `.git` and
+`dist` are always skipped. Saved reports have a **Rescan** button; you can also
+drop a folder on the window to scan it.
 
 ## Your data
 
-- Saved artifacts live in `%APPDATA%\com.relic.app\relic.sqlite`, in a local
+- Saved reports live in `%APPDATA%\com.relic.app\relic.sqlite`, in a local
   SQLite database.
 - Scans never leave the machine. Credentials found in source files are stored
   only as a redacted marker with a category and source location — never the
   raw value.
-- Uninstalling removes the program but keeps your saved artifacts. To remove
+- Uninstalling removes the program but keeps your saved reports. To remove
   everything, close RE.LIC and delete that database file.
 
 ## What a scan does
 
 - Reads file names, sizes, and bounded text from the folder you select.
 - Limits: 5,000 files, 1 MiB per file, 64 MiB total, depth 32, 30 seconds.
-  Reaching a limit marks the artifact `partial` rather than failing.
+  Reaching a limit marks the report `partial` and shows a banner, rather than
+  failing.
 - Skips symlinks, junctions, and `.git` pointers that resolve outside the
   selected folder.
 - Does not follow links, execute anything, or make network requests.
 - `Cancel scan` stops the walk and saves nothing.
 
-Every conclusion is labeled `ObservedFact`, `InferredInsight`, `Hypothesis`, or
-`Recommendation`, and every capability, finding, and opportunity links to
-inspectable evidence IDs.
+Every conclusion is labeled **Found in code**, **Inferred**, **Educated
+guess** or **Suggestion**, and every feature, finding and product idea links
+to inspectable evidence.
 
 ## Verify the download
 
@@ -107,15 +111,15 @@ Menu uninstall entry. The Desktop and Start Menu icons are removed.
 - **Automated end-to-end UI tests have not been run.** Every pull request
   builds this installer on a GitHub-hosted Windows runner, installs it
   silently, checks that the installed program matches the build and that a
-  window opens. The full Scan → Vault → Markdown journey is still checked by
+  window opens. The full Scan → Saved reports → Markdown journey is still checked by
   hand.
 - **Corporate device policies.** If Windows reports *"blocked by your
   organization's Device Guard policy"*, the machine's application-control
   policy rejects unsigned executables. That is an IT policy decision, not an
   app error; ask your administrator or run it on a personal device.
-- Saved artifacts can be deleted from the vault after an inline confirmation.
+- Saved reports can be deleted from the list after an inline confirmation.
   Deletion removes database rows only; it does not secure-erase SQLite pages.
-  Remove the database file to clear the vault completely.
+  Remove the database file to clear all saved reports.
 
 ## Developer build
 

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ExcavationScreen } from "@/features/excavation/ExcavationScreen";
+import { ExcavationScreen } from "../../src/features/excavation/ExcavationScreen";
 
 const phases = ["Discovering files", "Analyzing files"];
 
@@ -13,7 +13,7 @@ describe("ExcavationScreen", () => {
     render(
       <ExcavationScreen state={{ kind: "error", code: "StorageFailure" }} onRetry={vi.fn()} />
     );
-    expect(screen.getByText(/local artifact store/i)).toBeVisible();
+    expect(screen.getByText(/couldn’t be saved on this PC/i)).toBeVisible();
     expect(screen.queryByText(/C:\\|\/Users\//)).not.toBeInTheDocument();
   });
 
@@ -158,12 +158,15 @@ describe("ExcavationScreen", () => {
   });
 
   it.each([
-    ["InvalidSource", "That folder can’t be read as a source."],
-    ["InaccessibleSource", "The folder couldn’t be opened."],
-    ["UnsupportedSource", "That source type isn’t supported."],
-    ["InvalidOptions", "Those skip entries aren’t valid for the selected folder."],
-    ["StorageFailure", "The local artifact store couldn’t be written."],
-    ["ScanFailed", "The scan worker stopped before the scan completed."],
+    ["InvalidSource", "This folder is no longer selected. Choose it again."],
+    ["InaccessibleSource", "The folder couldn’t be opened. Check it still exists, then retry."],
+    ["UnsupportedSource", "That folder can’t be scanned. Choose another one."],
+    ["InvalidOptions", "One of the skip entries isn’t valid. Edit the list and try again."],
+    [
+      "StorageFailure",
+      "The report couldn’t be saved on this PC. Check free disk space, then retry."
+    ],
+    ["ScanFailed", "The scan stopped unexpectedly. Retry the scan."],
     ["ScanCancelled", "The scan was cancelled."],
     ["SomethingElse", "The scan could not be completed."],
     ["__proto__", "The scan could not be completed."],
@@ -187,10 +190,80 @@ describe("ExcavationScreen", () => {
 
   it("retries the scan", () => {
     const onRetry = vi.fn();
-    render(<ExcavationScreen state={{ kind: "error", code: "InvalidSource" }} onRetry={onRetry} />);
+    render(<ExcavationScreen state={{ kind: "error", code: "ScanFailed" }} onRetry={onRetry} />);
 
     fireEvent.click(screen.getByRole("button", { name: /retry scan/i }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["InvalidSource", "InvalidOptions", "UnsupportedSource"])(
+    "hides Retry for %s, which cannot succeed with the same folder",
+    (code) => {
+      render(
+        <ExcavationScreen state={{ kind: "error", code }} onRetry={vi.fn()} onCancel={vi.fn()} />
+      );
+
+      expect(screen.queryByRole("button", { name: /retry scan/i })).toBeNull();
+      expect(screen.getByRole("button", { name: /choose another folder/i })).toBeVisible();
+    }
+  );
+
+  it("announces counts at most every 5 seconds but phase changes at once", () => {
+    vi.useFakeTimers();
+    const progress = (phase: "discovering" | "analyzing", filesFound: number) => ({
+      phase,
+      filesFound,
+      totalFiles: phase === "analyzing" ? 100 : 0,
+      bytesFound: 100,
+      elapsedMs: 1
+    });
+    const { rerender } = render(
+      <ExcavationScreen
+        state={{ kind: "running" }}
+        progress={progress("discovering", 10)}
+        onRetry={vi.fn()}
+      />
+    );
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(/10 found/);
+
+    rerender(
+      <ExcavationScreen
+        state={{ kind: "running" }}
+        progress={progress("discovering", 20)}
+        onRetry={vi.fn()}
+      />
+    );
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(/10 found/);
+
+    rerender(
+      <ExcavationScreen
+        state={{ kind: "running" }}
+        progress={progress("analyzing", 5)}
+        onRetry={vi.fn()}
+      />
+    );
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(/analyzing files: 5 of 100/i);
+  });
+
+  it("shows a notice while a scan runs, such as an ignored drop", () => {
+    render(
+      <ExcavationScreen
+        state={{ kind: "running" }}
+        notice="A scan is already running."
+        onRetry={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("A scan is already running.")).toBeVisible();
   });
 
   it("offers cancellation while a scan is running", () => {

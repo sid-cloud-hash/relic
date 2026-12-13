@@ -1,6 +1,6 @@
 # RE.LIC security and privacy
 
-**Scope:** RE.LIC 0.2.0 (Tauri 2.12.5, Rust 2021, React 19) as built in this
+**Scope:** RE.LIC 0.3.0 (Tauri 2.12.5, Rust 2021, React 19) as built in this
 repository. This document is a threat model and a record of the Phase 3
 hardening work. It is **not** a security certification, a penetration-test
 report, or a statement that the product is free of vulnerabilities.
@@ -67,13 +67,13 @@ report, or a statement that the product is free of vulnerabilities.
 
 | # | Threat | Mitigation | Residual risk |
 | --- | --- | --- | --- |
-| T1 | A malicious repository escapes the scan root with `..`, absolute paths, symlinks, junctions, or reparse points | Root must be absolute, a real directory, and not a link. The walk never follows links. Every emitted path is a validated relative forward-slash path. Detector reads re-resolve and re-check the path; `.git` pointer targets must canonicalize under the root | A same-user attacker who swaps a path between the re-check and `File::open` could win a narrow TOCTOU race. No privilege boundary is crossed; see §8 |
+| T1 | A malicious repository escapes the scan root with `..`, absolute paths, symlinks, junctions, or reparse points | Root must be absolute, a real directory, and not a link. The walk never follows links. Every emitted path is a validated relative forward-slash path. Detector reads re-resolve and re-check the path. A `.git` pointer file is judged on its text before any filesystem call: a UNC (`\\host\share`, `//host/share`), rooted, drive-letter, colon-bearing, or `..` target is ignored, so the scan never opens a network share; a plain relative target is followed only through non-link components and must canonicalize under the root | A same-user attacker who swaps a path between the re-check and `File::open` could win a narrow TOCTOU race. No privilege boundary is crossed; see §8 |
 | T2 | Malicious file names inject paths, control characters, or UI content | Non-UTF-8 and control-character names are skipped during discovery (the scan is marked `partial`); stored source names reject separators/control characters; observations use fixed text; React escapes rendered strings | A legitimate folder name can contain quotes or semicolons; it is stored as data and rendered as text |
 | T3 | A huge or malformed file exhausts memory/time or crashes a detector | 5,000 files, 1 MiB/file, 64 MiB total, depth 32, 50,000 entries, 30 s, 64 KiB detector reads, 64 evidence/file, 5,000 evidence/scan | Bounded scans can be `partial`; completeness is deliberately traded for safety |
 | T4 | A compromised renderer asks the backend to scan `C:\` or another arbitrary folder | `select_source_directory` stores the picker result and returns a random UUID token. `scan_source` rejects malformed tokens and accepts only a token issued by this process | The renderer can replay a token for a folder the user already selected, and can reselect via the native picker. It cannot invent a path. Tokens have no TTL and stay in RAM until eight later picker calls evict them, so they may appear in a crash dump |
 | T5 | Source content or a link navigates the webview to a remote page or opens an external window | `on_navigation` requires an exact scheme+host+port match: `tauri://localhost`, `http://tauri.localhost`, or the Vite origin (`localhost:5173`) in dev only. `on_new_window` denies all. CSP restricts `default-src`, `script-src`, `object-src`, `base-uri`, `frame-ancestors`, `frame-src`, and `form-action` | A future feature that needs external links requires an explicit, reviewed allowlist. Dev builds load code from the Vite server, so dev mode is not a hostile-origin test |
 | T6 | SQL injection through artifact names, paths, observations, or dependency fields | Every value is bound with `rusqlite` parameters. Dynamic SQL uses only `&'static str` table/column identifiers from internal call sites | None identified |
-| T7 | A secret appears in evidence, an error, a log, an export, or a crash message | Secret detectors emit only `Potential credential detected [REDACTED]` plus a line number. Persistence rejects unredacted or non-marker credential evidence. Errors are fixed strings. Markdown export renders only the stored redacted artifact; it re-reads no file and adds no body or secret value. There is no log of file content | Detectors are pattern-based and cannot find every credential format. A secret in an unsupported file type or past the read cap is not reported. Detection is not a substitute for secret scanning in CI |
+| T7 | A secret appears in evidence, an error, a log, an export, or a crash message | Secret detectors emit only `Potential credential detected [REDACTED]` plus a line number. Persistence rejects unredacted or non-marker credential evidence. Dependency names, version requirements and resolved versions drop URL userinfo (`https://[REDACTED]@host/...`) and become `[REDACTED]` when the credential heuristics flag them; persistence refuses dependency rows that still carry either. Errors are fixed strings. Markdown export renders only the stored redacted artifact, escapes Markdown metacharacters in repository-derived text so a name cannot become a live link or remote image, re-reads no file, and adds no body or secret value. There is no log of file content | Detectors are pattern-based and cannot find every credential format. A secret in an unsupported file type or past the read cap is not reported. Detection is not a substitute for secret scanning in CI |
 | T8 | Another local user reads the vault | The database lives under the current user's AppData profile. On Unix, open attempts to set 0600 on the DB and existing WAL/SHM files | Windows relies on the inherited per-user ACL. The chmod runs once after WAL is enabled; a rollback journal and sidecars recreated later inherit the umask. Unix permissions are best effort, not a guarantee. Full-disk encryption is the user's responsibility |
 | T9 | Artifacts are retained forever with no user control | `delete_artifact` and a confirmed vault action delete the scan and source rows in one transaction; foreign keys cascade; an unknown ID returns `NotFound` instead of silently succeeding. The inspected folder is never modified | The inline confirmation is renderer state, so a compromised renderer could delete vault rows without a gesture. Only derived data is lost. Deletion is logical, not a secure erase; filesystem free-space remnants and SQLite/WAL pages may persist until overwritten. Backups are outside the app's control |
 | T10 | A schema upgrade destroys existing rows | `PRAGMA user_version` gate; migrations are additive and run in order; a newer schema is refused rather than downgraded | A future destructive migration must be reviewed explicitly; none exists today |
@@ -85,8 +85,9 @@ report, or a statement that the product is free of vulnerabilities.
 
 ### Tauri-specific notes (2.12.5)
 
-- Capabilities grant only `core:event:default` to the `main` window. There are
-  no `fs`, `shell`, `process`, `http`, or updater permissions. The dialog plugin
+- The `main` window's capability grants no permissions at all: scan progress
+  uses a channel and drag-drop paths are staged in Rust. There are no `event`,
+  `fs`, `shell`, `process`, `http`, or updater permissions. The dialog plugin
   is called from Rust for both folder selection and report saving; the renderer
   has no dialog or filesystem plugin permission.
 - The window is created in `setup` with `WebviewWindowBuilder::from_config` so
@@ -129,6 +130,14 @@ with `$`, `%`, or `!`) are ignored as noise for line-level findings. An `.env`
 file itself still produces one file-level credential marker because the file
 type is credential-bearing by convention.
 
+Evidence preview reads a bounded window of a file only for a live folder token
+whose folder is the one the artifact was scanned from. It is refused outright
+for a credential-bearing file name or when any evidence for the same file is a
+credential. In the window, every line of a `-----BEGIN ... PRIVATE KEY-----`
+block, every line the credential heuristics flag, and every line with a quoted
+credential-like key (`"password": ...`) or a `Password=` connection-string
+value is replaced by `[REDACTED LINE]`.
+
 Credential evidence is exempt from the per-file 64-row cap: a file full of
 markers cannot hide a provider token. The matched value is never copied into an
 `Evidence` struct, observation, fingerprint, `Debug` output, error, or DTO.
@@ -148,7 +157,8 @@ not "this is definitely a live credential".
 - **Not stored:** file bodies, absolute paths, secret values, environment
   variables, account identifiers, or telemetry.
 - **Location:** SQLite `relic.sqlite` in the per-user Tauri app-data directory.
-  The app creates no temporary files. It writes one kind of export file, a
+  The app creates no temporary files; the startup-failure log is written only
+  under the app data directory and is skipped if that directory is unknown. It writes one kind of export file, a
   Markdown report, only after the user picks a destination in the native save
   dialog; a cancelled dialog writes nothing.
 - **Retention:** until the user deletes the artifact or removes the app data.

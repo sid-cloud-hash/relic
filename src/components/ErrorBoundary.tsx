@@ -21,10 +21,10 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
           <p className="eyebrow">Interface error</p>
           <h1>The interface stopped unexpectedly.</h1>
           <p className="quiet-note">
-            Nothing was sent off this device. A scan already under way may still finish and save
-            its artifact locally. Reload to return to the vault.
+            Nothing was sent off this PC. A scan already under way may still finish and save its
+            report. Reload to return to your saved reports.
           </p>
-          <button type="button" className="button" onClick={() => window.location.reload()}>
+          <button type="button" className="button" onClick={() => { window.location.reload(); }}>
             Reload application
           </button>
         </section>

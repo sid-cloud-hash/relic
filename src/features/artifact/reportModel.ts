@@ -1,21 +1,30 @@
-import type { FindingDto, Severity } from "@/app/model";
+import type { FindingDto, Severity } from "../../app/model";
+import type { Callback } from "../../lib/callback";
 
+// Display order: what to fix first, then context, then the experimental extras.
+// `collapsed` sections start closed so the report opens on what matters.
 export const REPORT_SECTIONS = [
-  { id: "report-identity", title: "Identity" },
-  { id: "report-anatomy", title: "Anatomy" },
-  { id: "report-profile", title: "Project Measurements" },
-  { id: "report-architecture", title: "Architecture & Technology" },
-  { id: "report-dependencies", title: "Dependency Inventory" },
-  { id: "report-debt", title: "Maintainability & Technical Debt" },
-  { id: "report-testing", title: "Testing Maturity" },
-  { id: "report-security", title: "Potential Security Concerns" },
-  { id: "report-capabilities", title: "Recovered Capabilities" },
-  { id: "report-dormancy", title: "Dormancy" },
-  { id: "report-signals", title: "Signals" },
-  { id: "report-recommendations", title: "Prioritized Recommendations" },
-  { id: "report-limits", title: "What this report cannot verify" },
-  { id: "report-opportunities", title: "Opportunities" }
+  { id: "report-security", title: "Security concerns", collapsed: false },
+  { id: "report-testing", title: "Testing", collapsed: false },
+  { id: "report-dependencies", title: "Dependencies", collapsed: false },
+  { id: "report-debt", title: "Maintainability & technical debt", collapsed: false },
+  { id: "report-architecture", title: "Architecture & technology", collapsed: false },
+  { id: "report-signals", title: "Other notes", collapsed: false },
+  { id: "report-recommendations", title: "All recommendations", collapsed: false },
+  { id: "report-capabilities", title: "What the app does", collapsed: true },
+  { id: "report-dormancy", title: "Recent activity", collapsed: true },
+  { id: "report-profile", title: "Measurements", collapsed: true },
+  { id: "report-identity", title: "Identity", collapsed: true },
+  { id: "report-anatomy", title: "Scan coverage", collapsed: true },
+  { id: "report-limits", title: "What this report can’t check", collapsed: false },
+  { id: "report-opportunities", title: "Product ideas (experimental)", collapsed: true }
 ] as const;
+
+export type ReportSectionId = (typeof REPORT_SECTIONS)[number]["id"];
+
+export function sectionTitle(id: ReportSectionId): string {
+  return REPORT_SECTIONS.find((section) => section.id === id)?.title ?? id;
+}
 
 export const FINDING_PAGE_SIZE = 50;
 export const DEPENDENCY_PAGE_SIZE = 50;
@@ -39,7 +48,9 @@ const DEBT_RULES = new Set([
 
 const TESTING_RULES = new Set(["finding.tests-missing", "finding.test-ratio"]);
 
-const SECURITY_RULES = new Set(["finding.risk-pattern"]);
+export const LEAK_RULE_ID = "finding.secret";
+
+const SECURITY_RULES = new Set(["finding.risk-pattern", LEAK_RULE_ID]);
 
 export type FindingGroups = {
   architecture: FindingDto[];
@@ -57,7 +68,7 @@ export function isDependencyFinding(finding: FindingDto): boolean {
 
 export function classifyFindings(findings: FindingDto[]): FindingGroups {
   const used = new Set<string>();
-  const take = (predicate: (finding: FindingDto) => boolean): FindingDto[] => {
+  const take = (predicate: Callback<[finding: FindingDto], boolean>): FindingDto[] => {
     const picked = findings.filter(
       (finding) => !used.has(finding.id) && predicate(finding)
     );
@@ -71,17 +82,21 @@ export function classifyFindings(findings: FindingDto[]): FindingGroups {
     architecture: take((finding) => ARCHITECTURE_RULES.has(finding.ruleId)),
     debt: take((finding) => DEBT_RULES.has(finding.ruleId)),
     testing: take((finding) => TESTING_RULES.has(finding.ruleId)),
-    security: take((finding) => SECURITY_RULES.has(finding.ruleId)),
+    // Leaked credentials lead the security section; the sort is stable otherwise.
+    security: take((finding) => SECURITY_RULES.has(finding.ruleId)).sort(
+      (left, right) =>
+        Number(right.ruleId === LEAK_RULE_ID) - Number(left.ruleId === LEAK_RULE_ID)
+    ),
     dormancy: take((finding) => finding.ruleId === "finding.dormancy"),
     dependencyNotes: take(isDependencyFinding),
     signals: take(() => true)
   };
 }
 
-export function severityCounts(findings: FindingDto[]): Record<Severity, number> {
-  const counts: Record<Severity, number> = { info: 0, low: 0, medium: 0, high: 0 };
+export function severityCounts(findings: FindingDto[]): Map<Severity, number> {
+  const counts = new Map<Severity, number>();
   for (const finding of findings) {
-    counts[finding.severity] += 1;
+    counts.set(finding.severity, (counts.get(finding.severity) ?? 0) + 1);
   }
   return counts;
 }

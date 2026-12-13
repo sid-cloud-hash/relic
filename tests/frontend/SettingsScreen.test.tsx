@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { SettingsScreen } from "@/features/settings/SettingsScreen";
+import { SettingsScreen } from "../../src/features/settings/SettingsScreen";
 
 const basePreferences = { defaultExclusions: [], reduceMotion: false, theme: "system" as const };
 
@@ -179,5 +179,33 @@ describe("SettingsScreen", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(/couldn’t be saved/i);
+  });
+
+  it("goes back at once without edits and asks before dropping unsaved ones", () => {
+    const onBack = vi.fn();
+    render(
+      <SettingsScreen
+        preferences={basePreferences}
+        state="ready"
+        error={null}
+        onSave={vi.fn()}
+        onBack={onBack}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to reports" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /reduce motion/i }));
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Back to reports" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(/unsaved changes/i);
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to reports" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(onBack).toHaveBeenCalledTimes(2);
   });
 });

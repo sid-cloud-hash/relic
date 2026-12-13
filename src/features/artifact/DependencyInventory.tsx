@@ -1,5 +1,5 @@
 import { useDeferredValue, useState, type JSX } from "react";
-import type { DependencyDto } from "@/app/model";
+import type { DependencyDto } from "../../app/model";
 import { DEPENDENCY_PAGE_SIZE } from "./reportModel";
 
 function dependencyLocation(dependency: DependencyDto): string {
@@ -114,7 +114,7 @@ export function DependencyInventory({
         <button
           type="button"
           className="button button-quiet"
-          onClick={() => setLimit((current) => current + DEPENDENCY_PAGE_SIZE)}
+          onClick={() => { setLimit((current) => current + DEPENDENCY_PAGE_SIZE); }}
         >
           Show more dependencies ({filtered.length - limit} remaining)
         </button>

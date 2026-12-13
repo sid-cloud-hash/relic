@@ -45,6 +45,17 @@ const MAX_EVIDENCE_PER_SCAN: usize = 5_000;
 
 const REDACTED_SECRET_OBSERVATION: &str = "Potential credential detected [REDACTED]";
 
+mod demo;
+mod pipeline;
+mod source;
+
+use demo::demo_evidence;
+use pipeline::{
+    assemble_artifact, cancelled_error, check_cancelled, emit_analysis_progress, map_scan_error,
+    now_rfc3339, storage_failure,
+};
+use source::{path_locator, source_identity, validate_source};
+
 pub struct ArchaeologyService {
     store: Mutex<SqliteStore>,
     pub limits: ScanLimits,
@@ -301,6 +312,22 @@ impl ArchaeologyService {
             .get_artifact(&artifact_id)
             .map_err(|_| storage_failure())?
             .ok_or_else(|| AppError::new("NotFound", "The requested artifact was not found."))?;
+        // The token's folder must be the folder this artifact was scanned
+        // from, matched the same way the scan recorded it.
+        let scanned_from = store
+            .source_key_for_artifact(&artifact_id)
+            .map_err(|_| storage_failure())?;
+        let token_source = std::fs::canonicalize(root)
+            .ok()
+            .and_then(|canonical| store.source_key_for_locator(&path_locator(&canonical)).ok())
+            .flatten();
+        if scanned_from.is_none() || scanned_from != token_source {
+            return Err(AppError::new(
+                "PreviewUnavailable",
+                "A preview is not available for this evidence.",
+            ));
+        }
+        drop(store);
         preview::read_preview(root, &artifact, evidence_id)
     }
 
@@ -350,322 +377,5 @@ impl ArchaeologyService {
             None,
             true,
         )
-    }
-}
-
-/// Stable, non-reversible folder locator. Two FNV passes widen the digest; the
-/// path itself is never stored. Windows paths are compared case-insensitively.
-fn path_locator(canonical: &Path) -> String {
-    let raw = canonical.to_string_lossy();
-    let normalized = if cfg!(windows) {
-        raw.to_lowercase()
-    } else {
-        raw.to_string()
-    };
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut first = FNV_OFFSET;
-    let mut second = FNV_OFFSET ^ 0x9e37_79b9_7f4a_7c15;
-    for byte in normalized.as_bytes() {
-        first ^= u64::from(*byte);
-        first = first.wrapping_mul(FNV_PRIME);
-        second = second.wrapping_add(u64::from(*byte));
-        second = second.wrapping_mul(FNV_PRIME);
-    }
-    format!("{first:016x}{second:016x}")
-}
-
-fn source_identity(root: &Path, store: &SqliteStore) -> Option<(String, String)> {
-    let canonical = std::fs::canonicalize(root).ok()?;
-    let locator = path_locator(&canonical);
-    let key = store
-        .source_key_for_locator(&locator)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    Some((locator, key))
-}
-
-fn validate_source(root: &Path) -> Result<String, AppError> {
-    if !root.is_absolute() {
-        return Err(AppError::new(
-            INVALID_SOURCE,
-            "The selected folder is not an absolute path.",
-        ));
-    }
-
-    let metadata = match std::fs::metadata(root) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(AppError::new(
-                INVALID_SOURCE,
-                "The selected folder does not exist.",
-            ));
-        }
-        Err(_) => {
-            return Err(AppError::new(
-                INACCESSIBLE_SOURCE,
-                "The selected folder could not be read.",
-            ));
-        }
-    };
-
-    if !metadata.is_dir() {
-        return Err(AppError::new(
-            UNSUPPORTED_SOURCE,
-            "The selected source is not a folder.",
-        ));
-    }
-
-    let source_name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| {
-            AppError::new(
-                UNSUPPORTED_SOURCE,
-                "The selected folder cannot be used as a scan source.",
-            )
-        })?;
-    if source_name.chars().count() > 255 || source_name.chars().any(char::is_control) {
-        return Err(AppError::new(
-            UNSUPPORTED_SOURCE,
-            "The selected folder name cannot be stored safely.",
-        ));
-    }
-    Ok(source_name)
-}
-
-fn map_scan_error(error: ScanError) -> AppError {
-    match error {
-        ScanError::RootNotAbsolute => AppError::new(
-            INVALID_SOURCE,
-            "The selected folder is not an absolute path.",
-        ),
-        ScanError::RootNotFound => {
-            AppError::new(INVALID_SOURCE, "The selected folder does not exist.")
-        }
-        ScanError::RootInaccessible => AppError::new(
-            INACCESSIBLE_SOURCE,
-            "The selected folder could not be read.",
-        ),
-        ScanError::RootNotDirectory => {
-            AppError::new(UNSUPPORTED_SOURCE, "The selected source is not a folder.")
-        }
-        ScanError::RootIsLink => AppError::new(
-            UNSUPPORTED_SOURCE,
-            "A symbolic link cannot be selected as a scan source.",
-        ),
-        ScanError::InvalidOptions(_) => {
-            AppError::new(INVALID_OPTIONS, "The scan exclusions are not valid.")
-        }
-        ScanError::Cancelled => cancelled_error(),
-    }
-}
-
-fn emit_analysis_progress(
-    progress: &mut Option<&mut dyn FnMut(ScanProgress)>,
-    entries_seen: usize,
-    files_analyzed: usize,
-    bytes_analyzed: u64,
-    total_files: usize,
-    elapsed: Duration,
-) {
-    if let Some(callback) = progress.as_mut() {
-        callback(ScanProgress {
-            phase: ScanPhase::Analyzing,
-            entries_seen,
-            files_found: files_analyzed,
-            total_files,
-            bytes_found: bytes_analyzed,
-            elapsed,
-        });
-    }
-}
-
-fn check_cancelled(cancelled: Option<&ScanCancellation>) -> Result<(), AppError> {
-    if cancelled.is_some_and(ScanCancellation::is_cancelled) {
-        return Err(cancelled_error());
-    }
-    Ok(())
-}
-
-fn cancelled_error() -> AppError {
-    AppError::new(SCAN_CANCELLED, "The scan was cancelled.")
-}
-
-fn storage_failure() -> AppError {
-    AppError::new(
-        STORAGE_FAILURE,
-        "The local artifact store could not complete the request.",
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn assemble_artifact(
-    source_name: String,
-    status: ScanStatus,
-    evidence: Vec<Evidence>,
-    analysis_findings: Vec<Finding>,
-    dependencies: Vec<Dependency>,
-    profile: Option<ProjectProfile>,
-    demo: bool,
-) -> Artifact {
-    let capabilities = rules::derive_capabilities(&evidence);
-    let mut findings = rules::derive_findings(&evidence);
-    findings.extend(analysis_findings);
-    // The report is prioritised: impact first, then how well the claim is
-    // supported. Sorting here keeps every projection (DTO, export, tests)
-    // consistent.
-    findings.sort_by(|left, right| {
-        right
-            .severity
-            .rank()
-            .cmp(&left.severity.rank())
-            .then_with(|| right.confidence.total_cmp(&left.confidence))
-    });
-    let opportunities = rules::derive_opportunities(&capabilities, &evidence);
-    let graph = rules::build_opportunity_graph(&capabilities, &findings, &opportunities);
-    let resurrections = opportunities
-        .iter()
-        .map(|opportunity| {
-            rules::build_resurrection(opportunity, &capabilities, &findings, &evidence)
-        })
-        .collect();
-
-    Artifact {
-        id: Uuid::new_v4(),
-        source_name,
-        scanned_at: now_rfc3339(),
-        status,
-        evidence,
-        findings,
-        capabilities,
-        opportunities,
-        graph,
-        resurrections,
-        dependencies,
-        profile,
-        demo,
-    }
-}
-
-fn now_rfc3339() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-fn demo_evidence() -> Vec<Evidence> {
-    let mut items = vec![
-        demo_evidence_item(
-            "manifest",
-            "Detected npm package manifest for demo-notes-cli",
-            "demo/package.json",
-            None,
-            1.0,
-            false,
-            "manifest.detect",
-        ),
-        demo_evidence_item(
-            "language",
-            "Detected TypeScript from file extension .ts",
-            "demo/src/notes.ts",
-            None,
-            1.0,
-            false,
-            "language.detect",
-        ),
-        demo_evidence_item(
-            "entrypoint",
-            "Conventional entry point: demo/src/notes.ts",
-            "demo/src/notes.ts",
-            None,
-            1.0,
-            false,
-            "entrypoint.detect",
-        ),
-        demo_evidence_item(
-            "test",
-            "Test file detected",
-            "demo/src/notes.test.ts",
-            None,
-            0.9,
-            false,
-            "test.detect",
-        ),
-        demo_evidence_item(
-            "docs",
-            "README documentation detected",
-            "demo/README.md",
-            None,
-            1.0,
-            false,
-            "docs.detect",
-        ),
-        demo_evidence_item(
-            "secret",
-            REDACTED_SECRET_OBSERVATION,
-            "demo/.env.example",
-            Some(1),
-            0.9,
-            true,
-            "secret.detect",
-        ),
-        demo_evidence_item(
-            "git",
-            "Git activity count: 4",
-            "demo/.git",
-            None,
-            1.0,
-            false,
-            "git.activity",
-        ),
-        demo_evidence_item(
-            "git",
-            "Last activity date: 2023-02-10",
-            "demo/.git",
-            None,
-            1.0,
-            false,
-            "git.activity",
-        ),
-    ];
-
-    for line in 3..=7 {
-        items.push(demo_evidence_item(
-            "marker",
-            "TODO marker found",
-            "demo/src/notes.ts",
-            Some(line),
-            1.0,
-            false,
-            "marker.detect",
-        ));
-    }
-
-    items
-}
-
-#[allow(clippy::too_many_arguments)]
-fn demo_evidence_item(
-    category: &str,
-    observation: &str,
-    relative_path: &str,
-    line: Option<u32>,
-    confidence: f32,
-    redacted: bool,
-    rule_id: &str,
-) -> Evidence {
-    Evidence {
-        id: Uuid::new_v4(),
-        category: category.to_string(),
-        observation: observation.to_string(),
-        relative_path: relative_path.to_string(),
-        line_start: line,
-        line_end: line,
-        file_fingerprint: format!("demo:{relative_path}"),
-        confidence,
-        redacted,
-        rule_id: rule_id.to_string(),
     }
 }

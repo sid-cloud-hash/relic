@@ -1,33 +1,74 @@
 import { useState, type JSX } from "react";
-import type { PreferencesDto, ThemePreference } from "@/app/model";
-import { MAX_EXCLUSIONS, parseExclusions, validateExclusions } from "@/lib/exclusions";
+import type { PreferencesDto, ThemePreference } from "../../app/model";
+import { MAX_EXCLUSIONS, parseExclusions, validateExclusions } from "../../lib/exclusions";
+import type { Callback } from "../../lib/callback";
 
 export function SettingsScreen({
   preferences,
   state,
   error,
-  onSave
+  onSave,
+  onBack
 }: {
   preferences: PreferencesDto;
   state: "loading" | "ready" | "saving";
   error: string | null;
-  onSave: (next: PreferencesDto) => void;
+  onSave: Callback<[next: PreferencesDto]>;
+  onBack?: () => void;
 }): JSX.Element {
   const [exclusionText, setExclusionText] = useState(() =>
     preferences.defaultExclusions.join("\n")
   );
   const [reduceMotion, setReduceMotion] = useState(preferences.reduceMotion);
-  const [theme, setTheme] = useState<ThemePreference>(preferences.theme ?? "system");
+  const [theme, setTheme] = useState<ThemePreference>(preferences.theme);
   const [submitted, setSubmitted] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
 
   const entries = parseExclusions(exclusionText);
   const validationError = validateExclusions(entries);
   const loading = state === "loading";
   const saving = state === "saving";
   const saved = submitted && state === "ready" && error === null;
+  const dirty =
+    !loading &&
+    !saved &&
+    (entries.join("\n") !== preferences.defaultExclusions.join("\n") ||
+      reduceMotion !== preferences.reduceMotion ||
+      theme !== preferences.theme);
+
+  const goBack = () => {
+    if (dirty) {
+      setConfirmLeave(true);
+      return;
+    }
+    onBack?.();
+  };
 
   return (
     <section className="settings" aria-labelledby="settings-title">
+      {onBack ? (
+        <button type="button" className="button button-quiet" onClick={goBack}>
+          Back to reports
+        </button>
+      ) : null}
+      {confirmLeave ? (
+        <div className="alert" role="alertdialog" aria-labelledby="settings-leave-title">
+          <p id="settings-leave-title">You have unsaved changes. Leave without saving?</p>
+          <div className="alert-actions">
+            <button type="button" className="button button-danger" onClick={onBack}>
+              Discard changes
+            </button>
+            <button
+              type="button"
+              className="button button-quiet"
+              autoFocus
+              onClick={() => { setConfirmLeave(false); }}
+            >
+              Keep editing
+            </button>
+          </div>
+        </div>
+      ) : null}
       <p className="eyebrow">Preferences</p>
       <h1 id="settings-title">Settings</h1>
       <p className="consent-lede">These preferences stay on this device.</p>
@@ -123,6 +164,7 @@ export function SettingsScreen({
             >
               {saving ? "Saving preferences…" : "Save preferences"}
             </button>
+            {dirty ? <span className="quiet-note">Unsaved changes</span> : null}
           </div>
 
           {error ? (

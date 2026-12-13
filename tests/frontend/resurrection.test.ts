@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EvidenceDto } from "@/app/model";
+import type { EvidenceDto } from "../../src/app/model";
 import {
   buildAgentPrompt,
   buildExecutiveBrief,
@@ -7,8 +7,23 @@ import {
   detectedStack,
   readinessSummary,
   topBlockers
-} from "@/lib/resurrection";
+} from "../../src/lib/resurrection";
 import { artifactFixture } from "./fixtures";
+
+const noCredentials = {
+  ...artifactFixture,
+  evidence: artifactFixture.evidence.filter((item) => item.category !== "secret")
+};
+const fixtureProfile = noCredentials.profile;
+if (!fixtureProfile) {
+  throw new Error("artifactFixture must include a profile");
+}
+// A tidy project: tests, docs, an entry point, no findings, complete scan.
+const healthy = {
+  ...noCredentials,
+  findings: [],
+  profile: { ...fixtureProfile, testFiles: 4, testRatio: 0.5, documentationFiles: 2 }
+};
 
 const evidenceById = new Map<string, EvidenceDto>(
   artifactFixture.evidence.map((item) => [item.id, item])
@@ -24,7 +39,7 @@ describe("resurrection brief", () => {
     const readiness = readinessSummary(artifactFixture);
     expect(readiness.score).toBeGreaterThanOrEqual(0);
     expect(readiness.score).toBeLessThanOrEqual(100);
-    expect(readiness.signals.some((signal) => signal.label === "Test coverage signal")).toBe(true);
+    expect(readiness.signals.some((signal) => signal.label === "Tests present")).toBe(true);
     expect(readiness.signals.find((signal) => signal.label === "Documentation")?.ok).toBe(true);
   });
 
@@ -45,11 +60,34 @@ describe("resurrection brief", () => {
     const brief = buildExecutiveBrief(artifactFixture, evidenceById);
     const prompt = buildAgentPrompt(artifactFixture, brief, evidenceById);
 
-    expect(prompt).toContain("# Resurrection SPEC: relic-mini-repo");
-    expect(prompt).toContain("## Resurrection runbook");
+    expect(prompt).toContain("# Fix-it SPEC: relic-mini-repo");
+    expect(prompt).toContain("## Fix-it plan");
     expect(prompt).toContain("package.json");
     expect(prompt).toContain("Do not run untrusted scripts");
     expect(prompt).not.toMatch(/[a-z]:\\/i);
     expect(prompt).not.toContain("C:\\");
+  });
+
+  it("caps the score below Good and flags files with possible leaked credentials", () => {
+    const clean = readinessSummary(healthy);
+    expect(clean.label).toBe("Good");
+    expect(clean.signals.find((signal) => signal.label === "Possible leaked credentials")?.ok).toBe(
+      true
+    );
+
+    const leaked = readinessSummary({ ...healthy, evidence: artifactFixture.evidence });
+    expect(leaked.score).toBeLessThan(75);
+    expect(leaked.label).not.toBe("Good");
+    const signal = leaked.signals.find((item) => item.label === "Possible leaked credentials");
+    expect(signal).toMatchObject({ ok: false, detail: "1 file" });
+  });
+
+  it("raises the credential step to high impact with the leaked file paths", () => {
+    const step = buildRunbook(artifactFixture, evidenceById).find((item) => item.id === "secrets");
+    expect(step?.severity).toBe("high");
+    expect(step?.evidencePaths).toEqual([".env.example"]);
+    expect(buildRunbook(noCredentials, evidenceById).some((item) => item.id === "secrets")).toBe(
+      false
+    );
   });
 });

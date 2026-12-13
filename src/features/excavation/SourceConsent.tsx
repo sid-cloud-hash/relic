@@ -1,22 +1,36 @@
 import { useMemo, useState, type JSX } from "react";
-import { tauriApi } from "@/app/tauri";
+import { tauriApi } from "../../app/tauri";
 import {
   COMMON_EXCLUSIONS,
   MAX_EXCLUSIONS,
   parseExclusions,
   validateExclusions
-} from "@/lib/exclusions";
+} from "../../lib/exclusions";
+import type { Callback } from "../../lib/callback";
+
+function errorCode(error: unknown): string | null {
+  return typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code)
+    : null;
+}
 
 export function SourceConsent({
   onConfirm,
-  defaultExclusions = []
+  defaultExclusions = [],
+  exclusionText: controlledText,
+  onExclusionTextChange
 }: {
-  onConfirm: (sourceToken: string, exclusions: string[]) => void;
+  onConfirm: Callback<[sourceToken: string, exclusions: string[]]>;
   defaultExclusions?: string[];
+  /** Lets the app keep the typed skip list, so a dropped folder uses it too. */
+  exclusionText?: string;
+  onExclusionTextChange?: Callback<[text: string]>;
 }): JSX.Element {
   const [selecting, setSelecting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [exclusionText, setExclusionText] = useState(() => defaultExclusions.join("\n"));
+  const [localText, setLocalText] = useState(() => defaultExclusions.join("\n"));
+  const exclusionText = controlledText ?? localText;
+  const setExclusionText = onExclusionTextChange ?? setLocalText;
 
   const entries = useMemo(() => parseExclusions(exclusionText), [exclusionText]);
   const validationError = validateExclusions(entries);
@@ -40,8 +54,12 @@ export function SourceConsent({
       if (sourceToken) {
         onConfirm(sourceToken, entries);
       }
-    } catch {
-      setNotice("The folder picker couldn’t be opened.");
+    } catch (error) {
+      setNotice(
+        errorCode(error) === "UnsupportedSource"
+          ? "That folder can’t be scanned. Choose another one."
+          : "The folder picker couldn’t be opened."
+      );
     } finally {
       setSelecting(false);
     }
@@ -49,11 +67,11 @@ export function SourceConsent({
 
   return (
     <section className="consent" aria-labelledby="consent-title">
-      <p className="eyebrow">Source consent</p>
-      <h1 id="consent-title">Examine a folder on this device.</h1>
+      <p className="eyebrow">New scan</p>
+      <h1 id="consent-title">Choose a project folder to check.</h1>
       <p className="consent-lede">
-        Source code remains on this device. RE.LIC reads the folder locally and never runs your
-        code, package scripts, Git hooks, or network requests.
+        Your code stays on this PC. RE.LIC only reads the folder: it never runs your code, package
+        scripts or Git hooks, and makes no network requests.
       </p>
 
       <div className="consent-columns">
@@ -72,7 +90,7 @@ export function SourceConsent({
           <ul className="plain-list">
             <li>Reads file names, sizes, and bounded text</li>
             <li>Records redacted evidence locally</li>
-            <li>Writes one artifact to local SQLite</li>
+            <li>Saves one report on this PC</li>
             <li>Uploads nothing</li>
           </ul>
         </div>
@@ -85,7 +103,7 @@ export function SourceConsent({
           name="scan-exclusions"
           rows={3}
           value={exclusionText}
-          onChange={(event) => setExclusionText(event.target.value)}
+          onChange={(event) => { setExclusionText(event.target.value); }}
           aria-describedby={
             validationError
               ? "scan-exclusions-hint scan-exclusions-error"
@@ -97,11 +115,15 @@ export function SourceConsent({
         />
         <p id="scan-exclusions-hint" className="quiet-note">
           Paths relative to the selected folder, one per line or comma separated, such as{" "}
-          <code>node_modules</code> or <code>dist</code>. Up to {MAX_EXCLUSIONS} entries. They are
-          used for this scan only unless saved as defaults in Settings.
+          <code>public/images</code> or <code>examples</code>. Up to {MAX_EXCLUSIONS} entries. They
+          are used for this scan only unless saved as defaults in Settings.
+        </p>
+        <p className="quiet-note">
+          Dependency and build folders (node_modules, .git, dist, build, .venv and similar) are
+          always skipped.
         </p>
         <p id="exclusion-chips-label" className="quiet-note">
-          Common exclusions
+          Other folders people often skip
         </p>
         <div className="exclusion-chips" role="group" aria-labelledby="exclusion-chips-label">
           {COMMON_EXCLUSIONS.map((value) => (
@@ -110,7 +132,7 @@ export function SourceConsent({
               key={value}
               className="chip"
               aria-pressed={entries.includes(value)}
-              onClick={() => toggleExclusion(value)}
+              onClick={() => { toggleExclusion(value); }}
               disabled={selecting}
             >
               {value}
@@ -128,7 +150,10 @@ export function SourceConsent({
         <button
           type="button"
           className="button button-primary"
-          onClick={chooseFolder}
+          onClick={() => {
+            // chooseFolder reports its own failures through the notice.
+            void chooseFolder();
+          }}
           disabled={!canSelect}
         >
           {selecting ? "Opening folder picker…" : "Select folder"}

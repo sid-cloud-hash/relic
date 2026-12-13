@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { GraphNodeDto } from "@/app/model";
-import { OpportunityGraph } from "@/features/graph/OpportunityGraph";
+import type { GraphNodeDto } from "../../src/app/model";
+import { claimLabel } from "../../src/components/ClaimBadge";
+import { OpportunityGraph } from "../../src/features/graph/OpportunityGraph";
 import { artifactFixture, opportunityId } from "./fixtures";
 
 describe("OpportunityGraph", () => {
@@ -9,7 +10,7 @@ describe("OpportunityGraph", () => {
     render(
       <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
-    expect(screen.getByRole("img", { name: /opportunity graph/i })).toBeVisible();
+    expect(screen.getByRole("img", { name: /idea map/i })).toBeVisible();
     expect(screen.getByText(/select a node to inspect its evidence links/i)).toBeVisible();
     expect(document.querySelector("canvas")).toBeNull();
   });
@@ -21,49 +22,64 @@ describe("OpportunityGraph", () => {
 
     for (const node of artifactFixture.graph.nodes) {
       const button = screen.getByRole("button", {
-        name: `${node.label}, ${node.claimType}`
+        // Accessible name is "<label>, <kind>, <claim>"; compare as plain text.
+        name: (name) => {
+          const prefix = `${node.label}, `;
+          const suffix = `, ${claimLabel(node.claimType)}`;
+          return (
+            name.length > prefix.length + suffix.length &&
+            name.startsWith(prefix) &&
+            name.endsWith(suffix)
+          );
+        }
       });
+      expect(button).toHaveAttribute("title", node.label);
       expect(button).toBeEnabled();
       expect(button.tagName).toBe("BUTTON");
     }
   });
 
-  it("shows a product node's evidence and opens its resurrection", () => {
+  it("shows a product node's evidence, focuses the drawer and opens its plan", () => {
     const onSelectOpportunity = vi.fn();
     render(
       <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={onSelectOpportunity} />
     );
 
     const product = screen.getByRole("button", {
-      name: /relicclient revival kit, hypothesis/i
+      name: /relicclient revival kit, product idea, educated guess/i
     });
     fireEvent.click(product);
 
     expect(product).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Hypothesis")).toBeVisible();
-    expect(screen.getByText(/0\.50/)).toBeVisible();
+    expect(screen.getByText("Educated guess")).toBeVisible();
+    expect(screen.getByText("Confidence: Medium")).toBeVisible();
+    expect(screen.getByRole("heading", { level: 3, name: "RelicClient revival kit" })).toHaveFocus();
+    expect(document.querySelector(".graph-drawer")).not.toHaveAttribute("aria-live");
     expect(screen.getByText(/package\.json/)).toBeVisible();
     expect(screen.getByText(/detected npm package manifest/i)).toBeVisible();
     expect(screen.getByText(/src\/client\.test\.ts/)).toBeVisible();
     expect(screen.queryByText(/evidence id/i)).toBeNull();
     expect(screen.queryByText("evidence-manifest")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /open resurrection/i }));
+    fireEvent.click(screen.getByRole("button", { name: /view plan/i }));
     expect(onSelectOpportunity).toHaveBeenCalledWith(opportunityId);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close details" }));
+    expect(product).toHaveFocus();
   });
 
-  it("does not offer resurrection for a capability node", () => {
+  it("does not offer a plan for a capability node", () => {
     render(
       <OpportunityGraph graph={artifactFixture.graph} evidence={artifactFixture.evidence} onSelectOpportunity={vi.fn()} />
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: /relicclient, inferredinsight/i })
+      screen.getByRole("button", { name: /^relicclient, feature, inferred$/i })
     );
 
     expect(screen.getByText(/test file detected/i)).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: /open resurrection/i })
+      screen.queryByRole("button", { name: /view plan/i })
     ).not.toBeInTheDocument();
   });
 
@@ -73,12 +89,12 @@ describe("OpportunityGraph", () => {
     );
 
     const problem = screen.getByRole("button", {
-      name: /dormant client maintenance, inferredinsight/i
+      name: /dormant client maintenance, problem, inferred/i
     });
     fireEvent.keyDown(problem, { key: "Enter" });
 
     expect(problem).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(/0\.60/)).toBeVisible();
+    expect(screen.getByText("Confidence: Medium")).toBeVisible();
   });
 
   it("shows a prompt until a node is selected", () => {
@@ -157,8 +173,10 @@ describe("OpportunityGraph", () => {
     ).sort((left, right) => left - right);
 
     expect(tops).toHaveLength(12);
-    for (let index = 1; index < tops.length; index += 1) {
-      expect(tops[index] - tops[index - 1]).toBeGreaterThanOrEqual(44);
+    let previous = tops[0];
+    for (const top of tops.slice(1)) {
+      expect(top - previous).toBeGreaterThanOrEqual(44);
+      previous = top;
     }
   });
 });

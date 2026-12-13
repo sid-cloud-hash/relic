@@ -390,3 +390,103 @@ fn concurrent_scans_and_preference_writes_serialize_through_the_store() {
     service.save_preferences(&final_preferences).unwrap();
     assert_eq!(service.get_preferences().unwrap(), final_preferences);
 }
+
+#[test]
+fn a_preview_is_refused_for_a_folder_other_than_the_scanned_one() {
+    let service = test_service();
+    let artifact = service.scan_source(fixture_root()).unwrap();
+    let evidence = artifact
+        .evidence
+        .iter()
+        .find(|item| item.relative_path == "package.json")
+        .expect("package.json evidence");
+
+    let preview = service
+        .preview_evidence(&fixture_root(), artifact.id, evidence.id)
+        .expect("preview for the scanned folder");
+    assert_eq!(preview.relative_path, "package.json");
+
+    // Same path and size, so only the folder check can tell them apart.
+    let other = std::env::temp_dir().join(format!("relic-other-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::copy(
+        fixture_root().join("package.json"),
+        other.join("package.json"),
+    )
+    .unwrap();
+    let error = service
+        .preview_evidence(&other, artifact.id, evidence.id)
+        .unwrap_err();
+    assert_eq!(error.code, "PreviewUnavailable");
+    std::fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn ai_built_app_risks_become_stored_findings_without_values() {
+    let root = std::env::temp_dir().join(format!("relic-ai-app-{}", Uuid::new_v4()));
+    let files = [
+        (".gitignore", "node_modules\n.next\n"),
+        (".env.local", "SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZSJ9.c2lnbmF0dXJlLXZhbHVl\n"),
+        (".env.example", "STRIPE_SECRET_KEY=sk_test_...\n"),
+        ("package.json", "{\"name\":\"ai-app\",\"dependencies\":{\"next\":\"14.2.3\",\"react\":\"18.3.1\"}}\n"),
+        (
+            "src/app/page.tsx",
+            "import Header from '@/components/Header'\nimport { helper } from '@/lib/helper'\nexport default function Page() { return Header(helper()) }\n",
+        ),
+        ("src/components/Header.tsx", "export default function Header(t: string) { return t }\n"),
+        ("src/lib/helper.ts", "export const helper = () => 'hi'\n"),
+        ("src/lib/other.ts", "export const other = 1\n"),
+        (
+            "src/app/api/users/route.ts",
+            "export async function GET(req: Request) {\n  return pool.query(\"SELECT * FROM users WHERE email = '\" + email + \"'\")\n}\n",
+        ),
+    ];
+    for (path, content) in files {
+        let target = root.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, content).unwrap();
+    }
+
+    let service = test_service();
+    let scanned = service.scan_source(root.clone()).unwrap();
+    let artifact = service.get_artifact(scanned.id).unwrap().expect("stored");
+    assert_evidence_links_exist(&artifact);
+
+    let high: Vec<&str> = artifact
+        .findings
+        .iter()
+        .filter(|finding| finding.severity == relic::domain::model::Severity::High)
+        .map(|finding| finding.title.as_str())
+        .collect();
+    assert!(
+        high.contains(&"Possible hardcoded credential in .env.local (1 line)"),
+        "{high:?}"
+    );
+    assert!(
+        high.contains(&"Environment file is not ignored by git: .env.local"),
+        "{high:?}"
+    );
+    assert!(
+        high.contains(
+            &"Possible SQL injection: query built from strings in src/app/api/users/route.ts"
+        ),
+        "{high:?}"
+    );
+    assert!(artifact
+        .evidence
+        .iter()
+        .all(|item| !(item.category == "secret" && item.relative_path == ".env.example")));
+    let unused: Vec<&str> = artifact
+        .evidence
+        .iter()
+        .filter(|item| item.rule_id == "metric.unreferenced-module")
+        .map(|item| item.relative_path.as_str())
+        .collect();
+    assert_eq!(unused, vec!["src/lib/other.ts"]);
+
+    let debug = format!("{:?}", ArtifactDto::from(&artifact));
+    assert!(!debug.contains("c2lnbmF0dXJl"));
+    assert!(!debug.contains("eyJyb2xl"));
+
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ResurrectionPlan } from "@/features/resurrection/ResurrectionPlan";
+import { ResurrectionPlan } from "../../src/features/resurrection/ResurrectionPlan";
 import { artifactFixture, resurrectionFixture } from "./fixtures";
+import { present } from "./dom";
 
 const sectionNames = [
   "Product Concept",
@@ -30,7 +31,7 @@ describe("ResurrectionPlan", () => {
 
     const headings = screen
       .getAllByRole("heading", { level: 2 })
-      .map((heading) => heading.textContent?.trim());
+      .map((heading) => heading.textContent.trim());
 
     expect(headings).toEqual(sectionNames);
   });
@@ -51,7 +52,7 @@ describe("ResurrectionPlan", () => {
     for (const heading of ["MVP Scope", "Validation Experiment"]) {
       const section = screen.getByRole("heading", { name: heading }).closest("section");
       expect(section).not.toBeNull();
-      expect(within(section as HTMLElement).getByText("Recommendation")).toBeVisible();
+      expect(within(present(section)).getByText("Suggestion")).toBeVisible();
     }
   });
 
@@ -60,10 +61,10 @@ describe("ResurrectionPlan", () => {
       <ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />
     );
 
-    const header = container.querySelector(".plan-header");
+    const header = container.querySelector<HTMLElement>(".plan-header");
     expect(header).not.toBeNull();
-    expect(within(header as HTMLElement).getByText("Recommendation")).toBeVisible();
-    expect(within(header as HTMLElement).getByText("Confidence 0.60")).toBeVisible();
+    expect(within(present(header)).getByText("Suggestion")).toBeVisible();
+    expect(within(present(header)).getByText("Confidence 0.60")).toBeVisible();
   });
 
   it("shows readable evidence in the trail", () => {
@@ -113,19 +114,19 @@ describe("ResurrectionPlan", () => {
     const { rerender } = render(
       <ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />
     );
-    expect(screen.queryByText("DEMO SPECIMEN")).not.toBeInTheDocument();
+    expect(screen.queryByText("SAMPLE DATA")).not.toBeInTheDocument();
 
     rerender(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo={false} onBack={vi.fn()} />);
-    expect(screen.queryByText("DEMO SPECIMEN")).not.toBeInTheDocument();
+    expect(screen.queryByText("SAMPLE DATA")).not.toBeInTheDocument();
 
     rerender(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo onBack={vi.fn()} />);
-    expect(screen.getByText("DEMO SPECIMEN")).toBeVisible();
+    expect(screen.getByText("SAMPLE DATA")).toBeVisible();
   });
 
   it("never claims that a repository was analyzed or that code was scanned", () => {
     render(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo onBack={vi.fn()} />);
 
-    const copy = (document.body.textContent ?? "").toLowerCase();
+    const copy = document.body.textContent.toLowerCase();
     expect(copy).not.toContain("your code was scanned");
     expect(copy).not.toContain("we analyzed your repository");
   });

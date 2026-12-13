@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::{claim, evidence_row, file_name, is_internal_specifier, resolve_relative_import};
+use super::{claim, evidence_row, file_name, ModuleIndex};
 use crate::detectors::{FactKind, FileFacts};
 use crate::domain::model::{ClaimType, Evidence, Finding, Severity};
 
@@ -317,43 +317,29 @@ fn dead_modules(facts: &[FileFacts], evidence: &mut Vec<Evidence>) -> Vec<Findin
         return Vec::new();
     }
 
-    let mut lookup: HashMap<String, usize> = HashMap::new();
-    for (index, item) in facts.iter().enumerate() {
-        if !item.is_code() || item.generated {
-            continue;
-        }
-        for key in module_keys(&item.relative_path) {
-            lookup.entry(key).or_insert(index);
-        }
-    }
-
+    let modules = ModuleIndex::new(facts);
     let mut referenced = vec![false; facts.len()];
     for item in facts
         .iter()
         .filter(|item| item.is_code() && !item.generated)
     {
         for specifier in &item.imports {
-            if !is_internal_specifier(specifier) {
-                continue;
-            }
-            let Some(target) = resolve_relative_import(&item.relative_path, specifier) else {
-                continue;
-            };
-            if let Some(index) = lookup.get(&normalize_key(&target)) {
-                referenced[*index] = true;
+            if let Some(index) = modules.resolve(item, specifier) {
+                referenced[index] = true;
             }
         }
     }
 
-    let mut findings = Vec::new();
-    for index in eligible {
-        if findings.len() >= MAX_DEAD_REPORTS {
-            break;
-        }
-        if referenced[index] {
-            continue;
-        }
-        let item = &facts[index];
+    let unused: Vec<&FileFacts> = eligible
+        .into_iter()
+        .filter(|index| !referenced[*index])
+        .map(|index| &facts[index])
+        .collect();
+    if unused.is_empty() {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    for item in unused.iter().take(MAX_DEAD_REPORTS) {
         let row = evidence_row(
             "metric",
             format!(
@@ -366,189 +352,40 @@ fn dead_modules(facts: &[FileFacts], evidence: &mut Vec<Evidence>) -> Vec<Findin
             "metric.unreferenced-module",
             &item.fingerprint,
         );
-        let id = row.id;
+        ids.push(row.id);
         evidence.push(row);
-        findings.extend(claim(
-            "Module may be unused",
-            format!(
-                "{} is not imported by any analyzed file. It may be dead code, or it may be loaded dynamically, referenced by configuration, or used as a page entry that static imports do not show.",
-                file_name(&item.relative_path)
-            ),
-            ClaimType::Hypothesis,
-            0.4,
-            Severity::Low,
-            "Confirm whether the module is referenced dynamically or by configuration before deleting it.",
-            vec![id],
-            "finding.possibly-unused-module",
-        ));
     }
-    findings
-}
-
-fn module_keys(relative_path: &str) -> Vec<String> {
-    let normalized = normalize_key(relative_path);
-    let stem = strip_extension(&normalized);
-    let mut keys = vec![stem.clone()];
-    if let Some(directory) = stem.strip_suffix("/index") {
-        keys.push(directory.to_string());
-    }
-    if let Some(directory) = stem.strip_suffix("/mod") {
-        keys.push(directory.to_string());
-    }
-    keys
-}
-
-fn strip_extension(path: &str) -> String {
-    match path.rsplit_once('.') {
-        Some((
-            stem,
-            "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs" | "py" | "pyi" | "pyw"
-            | "rs" | "go",
-        )) => stem.to_string(),
-        _ => path.to_string(),
-    }
-}
-
-fn normalize_key(path: &str) -> String {
-    path.trim_start_matches("./").to_ascii_lowercase()
+    let listed = unused
+        .iter()
+        .take(MAX_DEAD_REPORTS)
+        .map(|item| item.relative_path.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if unused.len() > MAX_DEAD_REPORTS {
+        format!(" and {} more", unused.len() - MAX_DEAD_REPORTS)
+    } else {
+        String::new()
+    };
+    claim(
+        format!(
+            "{} module{} may be unused",
+            unused.len(),
+            if unused.len() == 1 { "" } else { "s" }
+        ),
+        format!(
+            "No analyzed file imports {listed}{more}. {} may be dead code, or loaded dynamically, referenced by configuration, or used as a framework entry point this scan does not recognize.",
+            if unused.len() == 1 { "It" } else { "They" }
+        ),
+        ClaimType::Hypothesis,
+        0.4,
+        Severity::Low,
+        "Confirm whether each module is referenced dynamically or by configuration before deleting it.",
+        ids,
+        "finding.possibly-unused-module",
+    )
+    .into_iter()
+    .collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::detectors::facts::test_support::facts_for;
-    use crate::detectors::FactKind;
-
-    #[test]
-    fn large_file_severity_follows_measured_size() {
-        let facts = vec![facts_for(
-            "src/big.ts",
-            FactKind::Code,
-            Some("TypeScript"),
-            2_400,
-        )];
-        let (evidence, findings) = inspect(&facts);
-        assert_eq!(evidence.len(), 1);
-        let finding = &findings[0];
-        assert!(finding.description.contains("2400 lines"));
-        assert_eq!(finding.severity, Severity::Medium);
-    }
-
-    #[test]
-    fn generated_files_are_never_flagged() {
-        let facts = vec![facts_for(
-            "node_modules/x/index.js",
-            FactKind::Code,
-            Some("JavaScript"),
-            9_000,
-        )];
-        let (evidence, findings) = inspect(&facts);
-        assert!(evidence.is_empty());
-        assert!(findings.is_empty());
-    }
-
-    #[test]
-    fn module_keys_include_index_and_mod_aliases() {
-        assert_eq!(
-            module_keys("src/components/index.ts"),
-            vec!["src/components/index", "src/components"]
-        );
-        assert_eq!(
-            module_keys("src/app/mod.rs"),
-            vec!["src/app/mod", "src/app"]
-        );
-    }
-
-    #[test]
-    fn unreferenced_module_is_only_a_hypothesis() {
-        let mut a = facts_for("src/a.ts", FactKind::Code, Some("TypeScript"), 120);
-        a.imports = vec!["./b".to_string()];
-        let mut b = facts_for("src/b.ts", FactKind::Code, Some("TypeScript"), 120);
-        b.imports = vec!["react".to_string()];
-        let c = facts_for("src/c.ts", FactKind::Code, Some("TypeScript"), 120);
-        let facts = vec![a, b, c];
-        let (_, findings) = inspect(&facts);
-        let dead = findings
-            .iter()
-            .find(|finding| {
-                finding.rule_id == "finding.possibly-unused-module"
-                    && finding.description.contains("c.ts")
-            })
-            .expect("unreferenced module");
-        assert_eq!(dead.claim_type, ClaimType::Hypothesis);
-    }
-
-    #[test]
-    fn imported_modules_are_not_reported_as_unused() {
-        let mut a = facts_for("src/a.ts", FactKind::Code, Some("TypeScript"), 120);
-        a.imports = vec!["./b".to_string()];
-        let b = facts_for("src/b.ts", FactKind::Code, Some("TypeScript"), 120);
-        let c = facts_for("src/c.ts", FactKind::Code, Some("TypeScript"), 120);
-        let facts = vec![a, b, c];
-        let (_, findings) = inspect(&facts);
-        assert!(findings
-            .iter()
-            .all(|finding| !finding.description.contains("b.ts")));
-    }
-
-    #[test]
-    fn code_files_without_documentation_are_reported() {
-        let facts: Vec<_> = (0..DOCS_MIN_CODE_FILES)
-            .map(|index| {
-                facts_for(
-                    &format!("src/file{index}.ts"),
-                    FactKind::Code,
-                    Some("TypeScript"),
-                    120,
-                )
-            })
-            .collect();
-        let (_, findings) = inspect(&facts);
-        let gap = findings
-            .iter()
-            .find(|finding| finding.rule_id == "finding.documentation")
-            .expect("documentation gap");
-        assert_eq!(gap.claim_type, ClaimType::InferredInsight);
-        assert_eq!(gap.severity, Severity::Low);
-        assert!(gap.description.contains("no documentation files"));
-        assert!(gap.recommendation.contains("README"));
-    }
-
-    #[test]
-    fn a_readme_satisfies_the_documentation_check() {
-        let mut facts: Vec<_> = (0..DOCS_MIN_CODE_FILES)
-            .map(|index| {
-                facts_for(
-                    &format!("src/file{index}.ts"),
-                    FactKind::Code,
-                    Some("TypeScript"),
-                    120,
-                )
-            })
-            .collect();
-        facts.push(facts_for(
-            "README.md",
-            FactKind::Documentation,
-            Some("Markdown"),
-            40,
-        ));
-        let (_, findings) = inspect(&facts);
-        assert!(findings
-            .iter()
-            .all(|finding| finding.rule_id != "finding.documentation"));
-    }
-
-    #[test]
-    fn small_projects_are_not_flagged_for_documentation() {
-        let facts = vec![facts_for(
-            "src/main.ts",
-            FactKind::Code,
-            Some("TypeScript"),
-            120,
-        )];
-        let (_, findings) = inspect(&facts);
-        assert!(findings
-            .iter()
-            .all(|finding| finding.rule_id != "finding.documentation"));
-    }
-}
+mod tests;

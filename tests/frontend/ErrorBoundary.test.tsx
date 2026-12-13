@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import type { JSX } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { ErrorBoundary } from "../../src/components/ErrorBoundary";
 
 function BrokenView(): JSX.Element {
   throw new Error("simulated render failure");

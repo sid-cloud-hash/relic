@@ -30,3 +30,7 @@ export function formatDate(iso: string): string {
 export function formatCount(value: number): string {
   return value.toLocaleString("en-US");
 }
+
+export function countLabel(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}

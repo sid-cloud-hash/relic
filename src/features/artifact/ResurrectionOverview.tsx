@@ -1,9 +1,10 @@
 import type { JSX } from "react";
-import type { ArtifactDto, ArtifactDiff, ClaimType, FindingDto, Severity } from "@/app/model";
-import { ClaimBadge } from "@/components/ClaimBadge";
-import { SeverityBadge } from "@/components/SeverityBadge";
-import type { ExecutiveBrief } from "@/lib/resurrection";
+import type { ArtifactDto, ArtifactDiff, ClaimType, FindingDto, Severity } from "../../app/model";
+import { ClaimBadge } from "../../components/ClaimBadge";
+import { SeverityBadge } from "../../components/SeverityBadge";
+import type { ExecutiveBrief } from "../../lib/resurrection";
 import { ScanDiffCard } from "./ScanDiffCard";
+import type { Callback } from "../../lib/callback";
 
 export type CopyState = "idle" | "copied" | "error";
 
@@ -17,7 +18,7 @@ export function sectionForRule(ruleId: string): string {
   if (ruleId === "finding.documentation") {
     return "report-debt";
   }
-  if (ruleId === "finding.risk-pattern") {
+  if (ruleId === "finding.risk-pattern" || ruleId === "finding.secret") {
     return "report-security";
   }
   if (ruleId === "finding.dormancy") {
@@ -43,7 +44,7 @@ function blockerSection(finding: FindingDto): string {
 function ReadinessDial({ score, label, tone }: { score: number; label: string; tone: string }): JSX.Element {
   return (
     <div className="readiness" data-tone={tone}>
-      <p className="readiness-score" aria-label={`Readiness ${score} out of 100`}>
+      <p className="readiness-score" aria-label={`Health score ${score} out of 100`}>
         {score}
         <span>/100</span>
       </p>
@@ -51,7 +52,7 @@ function ReadinessDial({ score, label, tone }: { score: number; label: string; t
       <div
         className="readiness-meter"
         role="img"
-        aria-label={`Readiness meter at ${score} percent`}
+        aria-label={`Health score meter at ${score} percent`}
       >
         <span style={{ width: `${score}%` }} />
       </div>
@@ -66,7 +67,11 @@ function severitySummary(findings: FindingDto[]): string {
   }
   return ["high", "medium", "low", "info"]
     .filter((severity) => (counts.get(severity as Severity) ?? 0) > 0)
-    .map((severity) => `${counts.get(severity as Severity)} ${severity}`)
+    .map((severity) =>
+      severity === "info"
+        ? `${counts.get("info")} info`
+        : `${counts.get(severity as Severity)} ${severity} impact`
+    )
     .join(" · ");
 }
 
@@ -82,8 +87,8 @@ export function ResurrectionOverview({
   artifact: ArtifactDto;
   brief: ExecutiveBrief;
   diff: ArtifactDiff | null;
-  diffState: "idle" | "loading" | "ready";
-  onJump: (sectionId: string) => void;
+  diffState: "idle" | "loading" | "ready" | "error";
+  onJump: Callback<[sectionId: string]>;
   copyState: CopyState;
   onCopySpec: () => void;
 }): JSX.Element {
@@ -95,18 +100,17 @@ export function ResurrectionOverview({
     <section className="overview" aria-labelledby="overview-title">
       <header className="overview-head">
         <div className="overview-title-block">
-          <p className="eyebrow">Resurrection overview</p>
+          <p className="eyebrow">Summary</p>
           <h2 id="overview-title">
             {brief.readiness.tone === "strong"
-              ? "This project is ready for a focused revival."
+              ? "Solid base: a few items to tidy."
               : brief.readiness.tone === "fair"
-                ? "A targeted repair round can make this project resumable."
-                : "This project needs stabilization before new scope."}
+                ? "Fixable: work through the plan below before you ship."
+                : "Not ready to ship: fix the items below first."}
           </h2>
           <p className="quiet-note">
-            Derived only from the stored scan: {artifact.findings.length} findings,{" "}
-            {artifact.dependencies.length} dependency entries, and{" "}
-            {artifact.evidence.length} evidence rows. No code was executed.
+            Based on {artifact.findings.length} findings, {artifact.dependencies.length}{" "}
+            dependencies and {artifact.evidence.length} evidence rows. No code was run.
           </p>
         </div>
         <ReadinessDial
@@ -149,7 +153,7 @@ export function ResurrectionOverview({
         </article>
 
         <article className="overview-card overview-blockers" aria-labelledby="overview-blockers-title">
-          <h3 id="overview-blockers-title">Top {brief.blockers.length || 0} blockers</h3>
+          <h3 id="overview-blockers-title">Top issues</h3>
           {brief.blockers.length > 0 ? (
             <ol>
               {brief.blockers.map((finding) => (
@@ -162,22 +166,20 @@ export function ResurrectionOverview({
                   <button
                     type="button"
                     className="button button-quiet"
-                    onClick={() => onJump(blockerSection(finding))}
+                    onClick={() => { onJump(blockerSection(finding)); }}
                   >
-                    Inspect in report
+                    Show in report
                   </button>
                 </li>
               ))}
             </ol>
           ) : (
-            <p className="quiet-note">
-              No actionable blockers were produced. Confirm the scan limits were sufficient.
-            </p>
+            <p className="quiet-note">No urgent issues found.</p>
           )}
         </article>
 
         <article className="overview-card" aria-labelledby="overview-signals-title">
-          <h3 id="overview-signals-title">Readiness signals</h3>
+          <h3 id="overview-signals-title">Health signals</h3>
           <ul className="signal-list">
             {brief.readiness.signals.map((signal) => (
               <li key={signal.label} data-ok={signal.ok ? "true" : "false"}>
@@ -197,10 +199,9 @@ export function ResurrectionOverview({
       <section className="runbook" aria-labelledby="runbook-title">
         <div className="runbook-head">
           <div>
-            <h3 id="runbook-title">Resurrection runbook</h3>
+            <h3 id="runbook-title">Fix-it plan</h3>
             <p className="quiet-note">
-              Ordered from the scan's findings, test and documentation gaps, and dependency
-              signals.
+              Ordered by impact: findings first, then test, documentation and dependency gaps.
             </p>
           </div>
           <div className="runbook-actions">
@@ -243,8 +244,8 @@ export function ResurrectionOverview({
 
       <div className="overview-foot">
         <p className="quiet-note">
-          <ClaimBadge claimType={"Recommendation" as ClaimType} /> The readiness score and runbook
-          are recommendations derived from static evidence, not a guarantee that the project runs.
+          <ClaimBadge claimType={"Recommendation" as ClaimType} /> The health score and fix-it plan
+          come from reading files, not from running the app, so they can’t prove it works.
         </p>
         <p className="quiet-note">{severitySummary(artifact.findings)}</p>
       </div>

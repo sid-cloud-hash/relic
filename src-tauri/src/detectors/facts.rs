@@ -12,7 +12,7 @@ use regex::Regex;
 
 use super::{
     extension_lower, file_fingerprint, file_name_lower, is_conventional_entrypoint,
-    language_for_extension, DetectorContext, FileKind, MAX_DETECTOR_READ_BYTES,
+    is_env_file_name, language_for_extension, DetectorContext, FileKind, MAX_DETECTOR_READ_BYTES,
 };
 
 /// Consecutive normalized code lines that count as one duplication window.
@@ -35,6 +35,20 @@ const MAX_LINE_HITS_PER_FILE: usize = 20;
 /// Every measurement is taken from a text read capped at this size, so a
 /// larger file yields lower bounds rather than totals.
 const TEXT_READ_BYTES: u64 = MAX_DETECTOR_READ_BYTES;
+
+mod lines;
+mod risks;
+
+pub(crate) use risks::{
+    CORS_CREDENTIALS_LABEL, CORS_LABEL, DEBUG_LABEL, DESERIALIZATION_LABEL, EVAL_LABEL,
+    PUBLIC_SECRET_LABEL, SHELL_LABEL, SQL_LABEL,
+};
+
+use lines::{
+    api_label, comment_style, decision_points, extract_imports, is_comment_only, normalize_line,
+    push_hit, window_hashes, CommentStyle,
+};
+use risks::{risk_label, risk_regex, split_code, RiskPattern};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FactKind {
@@ -104,6 +118,9 @@ pub(crate) struct FileFacts {
     pub fingerprint: String,
     pub manifest: Option<ManifestKind>,
     pub manifest_text: Option<String>,
+    /// Bounded text of a `.gitignore`, kept so the analysis can tell whether
+    /// an environment file would be committed.
+    pub ignore_text: Option<String>,
 }
 
 impl FileFacts {
@@ -150,13 +167,21 @@ pub(super) fn collect(context: &DetectorContext<'_>) -> FileFacts {
         fingerprint: file_fingerprint(file),
         manifest,
         manifest_text: manifest.and_then(|_| text.map(str::to_string)),
+        ignore_text: (name == ".gitignore")
+            .then(|| text.map(str::to_string))
+            .flatten(),
     };
 
     let Some(text) = text else {
         return facts;
     };
 
+    let env_file = facts.kind == FactKind::Config && is_env_file_name(&name);
     let comment_style = comment_style(&name, facts.language);
+    let mut cors_credentials = false;
+    // Rust keeps unit tests in a trailing `#[cfg(test)]` module; risk patterns
+    // there are test inputs, like those in a separate test file.
+    let mut in_rust_tests = false;
     let mut normalized = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         facts.physical_lines = facts.physical_lines.saturating_add(1);
@@ -176,8 +201,26 @@ pub(super) fn collect(context: &DetectorContext<'_>) -> FileFacts {
             if let Some(label) = api_label(line) {
                 push_hit(&mut facts.api_declarations, line_number, label);
             }
-            if let Some(label) = risk_label(line) {
+            in_rust_tests |= facts.language == Some("Rust") && line == "#[cfg(test)]";
+            let (code, masked) = split_code(line, comment_style);
+            if in_rust_tests {
+                continue;
+            }
+            if let Some(label) = risk_label(&code, &masked) {
                 push_hit(&mut facts.risk_hits, line_number, label);
+            }
+            cors_credentials |= risk_regex(RiskPattern::CorsCredentials).is_match(&code);
+        } else if env_file
+            && !line.starts_with('#')
+            && risk_regex(RiskPattern::PublicEnvAssignment).is_match(line)
+        {
+            push_hit(&mut facts.risk_hits, index as u32 + 1, PUBLIC_SECRET_LABEL);
+        }
+    }
+    if cors_credentials {
+        for hit in &mut facts.risk_hits {
+            if hit.label == CORS_LABEL {
+                hit.label = CORS_CREDENTIALS_LABEL;
             }
         }
     }
@@ -297,319 +340,8 @@ fn declares_generated(text: &str) -> bool {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CommentStyle {
-    Slash,
-    Hash,
-    Dash,
-    Markup,
-    None,
-}
-
-fn comment_style(name: &str, language: Option<&str>) -> CommentStyle {
-    if name.ends_with(".html") || name.ends_with(".htm") || name.ends_with(".md") {
-        return CommentStyle::Markup;
-    }
-    match language {
-        Some("Python" | "Ruby" | "Shell" | "Perl" | "R" | "Elixir" | "PowerShell") => {
-            CommentStyle::Hash
-        }
-        Some("SQL" | "Lua" | "Haskell") => CommentStyle::Dash,
-        Some(_) => CommentStyle::Slash,
-        None => CommentStyle::None,
-    }
-}
-
-fn is_comment_only(line: &str, style: CommentStyle) -> bool {
-    match style {
-        CommentStyle::Slash => {
-            line.starts_with("//") || line.starts_with("/*") || line.starts_with('*')
-        }
-        CommentStyle::Hash => line.starts_with('#'),
-        CommentStyle::Dash => line.starts_with("--"),
-        CommentStyle::Markup => line.starts_with("<!--"),
-        CommentStyle::None => false,
-    }
-}
-
-fn decision_points(line: &str) -> u32 {
-    let else_if = keyword_regex("else\\s+if").find_iter(line).count() as u32;
-    let mut count = else_if;
-    for keyword in ["if", "for", "while", "case", "catch", "match"] {
-        let found = keyword_regex(keyword).find_iter(line).count() as u32;
-        // "else if" is counted once, by its own pattern.
-        count += if keyword == "if" {
-            found.saturating_sub(else_if)
-        } else {
-            found
-        };
-    }
-    count + line.matches("&&").count() as u32 + line.matches("||").count() as u32
-}
-
-fn keyword_regex(pattern: &str) -> &'static Regex {
-    // A small fixed set of keyword patterns, compiled once.
-    static IF: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static FOR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static WHILE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static CASE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static CATCH: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static MATCH: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static ELSE_IF: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let slot = match pattern {
-        "if" => &IF,
-        "for" => &FOR,
-        "while" => &WHILE,
-        "case" => &CASE,
-        "catch" => &CATCH,
-        "match" => &MATCH,
-        _ => &ELSE_IF,
-    };
-    slot.get_or_init(|| Regex::new(&format!(r"\b{pattern}\b")).expect("static keyword regex"))
-}
-
-fn push_hit(hits: &mut Vec<LineHit>, line: u32, label: &'static str) {
-    if hits.len() < MAX_LINE_HITS_PER_FILE {
-        hits.push(LineHit { line, label });
-    }
-}
-
-/// Handler declarations that are specific enough to name in a report. Each
-/// match is a declaration site, not proof that the route is reachable.
-fn api_label(line: &str) -> Option<&'static str> {
-    if line.contains("#[tauri::command]") {
-        return Some("Tauri command handler");
-    }
-    if line.contains("@app.route(") || line.contains("@app.get(") || line.contains("@app.post(") {
-        return Some("Python HTTP route");
-    }
-    if line.contains("@router.get(")
-        || line.contains("@router.post(")
-        || line.contains("@router.put(")
-        || line.contains("@router.delete(")
-    {
-        return Some("Python HTTP route");
-    }
-    if line.contains("urlpatterns") {
-        return Some("Django URL configuration");
-    }
-    if line.contains("http.HandleFunc(") || line.contains(".HandleFunc(") {
-        return Some("Go HTTP handler");
-    }
-    if line.contains("Router::new()") || line.contains("axum::routing") {
-        return Some("Axum router");
-    }
-    if line.contains("@GetMapping")
-        || line.contains("@PostMapping")
-        || line.contains("@PutMapping")
-        || line.contains("@DeleteMapping")
-        || line.contains("@RestController")
-    {
-        return Some("Spring HTTP route");
-    }
-    if line.contains("app.get(")
-        || line.contains("app.post(")
-        || line.contains("app.put(")
-        || line.contains("app.delete(")
-        || line.contains("router.get(")
-        || line.contains("router.post(")
-    {
-        return Some("HTTP route declaration");
-    }
-    None
-}
-
-/// Conservative static risk patterns. A match is a review prompt, never a
-/// confirmed vulnerability.
-fn risk_label(line: &str) -> Option<&'static str> {
-    if line.contains("NODE_TLS_REJECT_UNAUTHORIZED") {
-        return Some("TLS verification disabled by environment flag");
-    }
-    if line.contains("rejectUnauthorized: false") || line.contains("rejectUnauthorized:false") {
-        return Some("TLS certificate verification disabled");
-    }
-    if line.contains("verify=False") || line.contains("verify=false") {
-        return Some("TLS certificate verification disabled");
-    }
-    if line.contains("dangerouslySetInnerHTML") {
-        return Some("Unescaped HTML injection surface");
-    }
-    if line.contains("eval(") || line.contains("new Function(") {
-        return Some("Dynamic code evaluation");
-    }
-    if has_insecure_url(line) {
-        return Some("Unencrypted http:// endpoint");
-    }
-    None
-}
-
-fn has_insecure_url(line: &str) -> bool {
-    let Some(start) = line.find("http://") else {
-        return false;
-    };
-    let rest = &line[start + "http://".len()..];
-    let host: String = rest
-        .chars()
-        .take_while(|character| {
-            !matches!(character, '/' | '"' | '\'' | ' ' | ')' | ']' | ',' | ';')
-        })
-        .collect();
-    if host.is_empty() {
-        return false;
-    }
-    const SAFE: &[&str] = &[
-        "localhost",
-        "127.0.0.1",
-        "0.0.0.0",
-        "[::1]",
-        "w3.org",
-        "schema",
-        "example.",
-        "json-schema.org",
-        "apache.org",
-        "purl.org",
-        "opensource.org",
-        "creativecommons.org",
-    ];
-    !SAFE.iter().any(|allowed| host.contains(allowed))
-}
-
-fn normalize_line(line: &str) -> String {
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn window_hashes(lines: &[(u32, String)]) -> Vec<(u64, u32)> {
-    if lines.len() < DUPLICATION_WINDOW_LINES {
-        return Vec::new();
-    }
-    let mut hashes = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for window in lines.windows(DUPLICATION_WINDOW_LINES) {
-        let combined = window
-            .iter()
-            .map(|(_, line)| line.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if combined.chars().count() < MIN_WINDOW_CHARS {
-            continue;
-        }
-        let mut hasher = DefaultHasher::new();
-        combined.hash(&mut hasher);
-        let hash = hasher.finish();
-        if seen.insert(hash) {
-            hashes.push((hash, window[0].0));
-            if hashes.len() >= MAX_WINDOWS_PER_FILE {
-                break;
-            }
-        }
-    }
-    hashes
-}
-
-fn extract_imports(text: &str, language: Option<&str>) -> Vec<String> {
-    let Some(language) = language else {
-        return Vec::new();
-    };
-    let patterns: &[&str] = match language {
-        "TypeScript" | "JavaScript" => &[
-            r#"(?:from|import)\s*\(?\s*["']([^"']+)["']"#,
-            r#"require\(\s*["']([^"']+)["']\s*\)"#,
-        ],
-        "Python" => &[r"^\s*from\s+([\w.]+)\s+import", r"^\s*import\s+([\w.]+)"],
-        "Rust" => &[
-            r"^\s*(?:pub\s+)?use\s+([A-Za-z_][\w]*)",
-            r"^\s*mod\s+([\w]+)\s*;",
-        ],
-        _ => &[],
-    };
-    let mut imports = Vec::new();
-    for pattern in patterns {
-        let Ok(regex) = Regex::new(pattern) else {
-            continue;
-        };
-        for capture in regex.captures_iter(text) {
-            let Some(value) = capture.get(1) else {
-                continue;
-            };
-            let specifier = value.as_str().to_string();
-            if specifier.is_empty() || imports.contains(&specifier) {
-                continue;
-            }
-            imports.push(specifier);
-            if imports.len() >= MAX_IMPORTS_PER_FILE {
-                return imports;
-            }
-        }
-    }
-    imports
-}
+#[cfg(test)]
+pub(crate) mod test_support;
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-
-    pub(crate) fn facts_for(
-        relative_path: &str,
-        kind: FactKind,
-        language: Option<&'static str>,
-        physical_lines: u32,
-    ) -> FileFacts {
-        FileFacts {
-            relative_path: relative_path.to_string(),
-            kind,
-            language,
-            size_bytes: u64::from(physical_lines) * 20,
-            physical_lines,
-            logical_lines: physical_lines,
-            comment_lines: 0,
-            decision_points: 0,
-            imports: Vec::new(),
-            api_declarations: Vec::new(),
-            risk_hits: Vec::new(),
-            window_hashes: Vec::new(),
-            text_truncated: false,
-            generated: is_generated_path(relative_path),
-            fingerprint: format!("test:{relative_path}"),
-            manifest: None,
-            manifest_text: None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decision_points_ignore_words_inside_identifiers() {
-        assert_eq!(decision_points("let shift = 1;"), 0);
-        assert_eq!(decision_points("if (a && b) {"), 2);
-        assert_eq!(decision_points("} else if (ready) {"), 1);
-    }
-
-    #[test]
-    fn normalized_windows_require_enough_substance() {
-        let lines: Vec<(u32, String)> = (0..20)
-            .map(|index| (index + 1, format!("let value_{index} = compute({index});")))
-            .collect();
-        assert!(!window_hashes(&lines).is_empty());
-        let trivial: Vec<(u32, String)> =
-            (0..20).map(|index| (index + 1, "}".to_string())).collect();
-        assert!(window_hashes(&trivial).is_empty());
-    }
-
-    #[test]
-    fn generated_markers_are_detected() {
-        assert!(declares_generated("// @generated by tool\nfn x() {}"));
-        assert!(!declares_generated("// normal header\nfn x() {}"));
-        assert!(is_generated_path("web/node_modules/pkg/index.js"));
-        assert!(!is_generated_path("src/index.ts"));
-    }
-
-    #[test]
-    fn imports_are_extracted_for_supported_languages() {
-        let text = "import { a } from \"./alpha\";\nconst b = require(\"beta\");\n";
-        let imports = extract_imports(text, Some("TypeScript"));
-        assert_eq!(imports, vec!["./alpha", "beta"]);
-    }
-}
+mod tests;

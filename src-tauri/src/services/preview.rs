@@ -9,7 +9,9 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path};
+use std::sync::OnceLock;
 
+use regex::Regex;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -82,6 +84,25 @@ fn clip(line: &str) -> String {
     clipped
 }
 
+/// Preview-only patterns for quoted keys and connection-string passwords that
+/// the detector's line heuristics do not cover, such as `{"password": "x"}`.
+fn preview_secret_regex() -> &'static Regex {
+    static PREVIEW_SECRET: OnceLock<Regex> = OnceLock::new();
+    PREVIEW_SECRET.get_or_init(|| {
+        Regex::new(
+            r#"(?i)["']?(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]|Password=[^;"\s]+"#,
+        )
+        .expect("valid preview secret regex")
+    })
+}
+
+fn private_key_begin_regex() -> &'static Regex {
+    static BEGIN: OnceLock<Regex> = OnceLock::new();
+    BEGIN.get_or_init(|| {
+        Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").expect("valid key marker regex")
+    })
+}
+
 /// Reads a small window around one evidence location. `root` must come from
 /// the in-memory token registry, never from the renderer.
 pub fn read_preview(
@@ -90,11 +111,13 @@ pub fn read_preview(
     evidence_id: Uuid,
 ) -> Result<EvidencePreview, AppError> {
     let evidence = find_evidence(artifact, evidence_id).ok_or_else(unavailable)?;
-    if artifact.demo
-        || evidence.redacted
-        || evidence.category == "secret"
-        || is_credential_file_name(&evidence.relative_path)
-    {
+    // Any credential finding in the same file withholds the whole file: line
+    // masking cannot be trusted to catch every shape a secret takes.
+    let file_holds_secret = artifact.evidence.iter().any(|other| {
+        other.relative_path == evidence.relative_path
+            && (other.redacted || other.category == "secret")
+    });
+    if artifact.demo || file_holds_secret || is_credential_file_name(&evidence.relative_path) {
         return Err(AppError::new(
             "PreviewWithheld",
             "This evidence refers to a credential-bearing file, so no preview is shown.",
@@ -144,6 +167,7 @@ pub fn read_preview(
     let mut line_number = 0u32;
     let mut truncated = false;
     let mut buffer = String::new();
+    let mut in_private_key = false;
 
     loop {
         buffer.clear();
@@ -155,6 +179,16 @@ pub fn read_preview(
         if buffer.contains('\0') {
             return Err(unavailable());
         }
+        // Key state is tracked from line 1 so a window that opens inside a
+        // key body still masks it.
+        let starts_key = private_key_begin_regex().is_match(&buffer);
+        let key_line = in_private_key || starts_key;
+        if starts_key {
+            in_private_key = true;
+        }
+        if in_private_key && buffer.contains("-----END") {
+            in_private_key = false;
+        }
         if line_number < start {
             continue;
         }
@@ -162,7 +196,8 @@ pub fn read_preview(
             truncated = true;
             break;
         }
-        if line_contains_credential(&buffer) {
+        if key_line || line_contains_credential(&buffer) || preview_secret_regex().is_match(&buffer)
+        {
             masked_lines = masked_lines.saturating_add(1);
             lines.push(PreviewLine {
                 number: line_number,
@@ -191,75 +226,4 @@ pub fn read_preview(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::path::PathBuf;
-
-    fn artifact_for(path: &str, size: u64) -> Artifact {
-        let mut artifact = Artifact::for_test_with_redacted_secret();
-        artifact.demo = false;
-        artifact.evidence = vec![Evidence {
-            id: Uuid::new_v4(),
-            category: "manifest".to_string(),
-            observation: "Manifest observed".to_string(),
-            relative_path: path.to_string(),
-            line_start: Some(3),
-            line_end: Some(3),
-            file_fingerprint: fingerprint_for(path, size),
-            confidence: 0.9,
-            redacted: false,
-            rule_id: "manifest.detect".to_string(),
-        }];
-        artifact
-    }
-
-    fn temp_root() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("relic-preview-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
-
-    #[test]
-    fn returns_a_bounded_window_and_masks_credentials() {
-        let root = temp_root();
-        let body = "line 1\nline 2\nline 3\napi_key = \"abcdefghijklmnop\"\nline 5\n";
-        fs::write(root.join("package.json"), body).unwrap();
-        let artifact = artifact_for("package.json", body.len() as u64);
-
-        let preview = read_preview(&root, &artifact, artifact.evidence[0].id).unwrap();
-        assert_eq!(preview.line_start, 1);
-        assert_eq!(preview.masked_lines, 1);
-        assert!(preview
-            .lines
-            .iter()
-            .any(|line| line.text == "[REDACTED LINE]"));
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn refuses_credential_bearing_files_and_changed_files() {
-        let root = temp_root();
-        let body = "SECRET=abcdefghijklmnop\n";
-        fs::write(root.join(".env"), body).unwrap();
-        let mut artifact = artifact_for(".env", body.len() as u64);
-        let error = read_preview(&root, &artifact, artifact.evidence[0].id).unwrap_err();
-        assert_eq!(error.code, "PreviewWithheld");
-
-        artifact.evidence[0].relative_path = "package.json".to_string();
-        fs::write(root.join("package.json"), "changed content\n").unwrap();
-        artifact.evidence[0].file_fingerprint = "0000000000000000".to_string();
-        let error = read_preview(&root, &artifact, artifact.evidence[0].id).unwrap_err();
-        assert_eq!(error.code, "PreviewChanged");
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn rejects_parent_traversal_and_absolute_relative_paths() {
-        let root = temp_root();
-        let artifact = artifact_for("../outside.txt", 1);
-        let error = read_preview(&root, &artifact, artifact.evidence[0].id).unwrap_err();
-        assert_eq!(error.code, "PreviewUnavailable");
-        let _ = fs::remove_dir_all(root);
-    }
-}
+mod tests;
