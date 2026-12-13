@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::discovery::DiscoveredFile;
 use std::path::PathBuf;

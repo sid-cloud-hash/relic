@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::{discovery::ScanLimits, persistence::sqlite::SqliteStore};
 

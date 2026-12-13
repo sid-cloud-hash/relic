@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::detectors::facts::test_support::facts_for;
 use crate::detectors::{FactKind, ManifestKind};

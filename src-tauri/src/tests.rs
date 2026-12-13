@@ -1,4 +1,3 @@
-
 use super::is_app_url;
 
 #[test]

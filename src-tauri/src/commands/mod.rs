@@ -540,7 +540,7 @@ impl From<ScanProgress> for ScanProgressDto {
 #[tauri::command]
 pub async fn scan_source(
     state: State<'_, AppState>,
-    source_token: String,
+    source_token: String, // nosemgrep: an in-memory handle for a folder the user picked, not a credential
     exclusions: Option<Vec<String>>,
     on_progress: Channel<ScanProgressDto>,
 ) -> Result<ArtifactDto, AppError> {
@@ -610,7 +610,7 @@ pub fn compare_artifact(
 #[tauri::command(async)]
 pub fn read_evidence_preview(
     state: State<'_, AppState>,
-    source_token: String,
+    source_token: String, // nosemgrep: an in-memory handle for a folder the user picked, not a credential
     artifact_id: String,
     evidence_id: String,
 ) -> Result<EvidencePreview, AppError> {

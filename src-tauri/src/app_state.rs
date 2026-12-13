@@ -21,7 +21,7 @@ pub struct AppState {
     pub scan_gate: Arc<Mutex<()>>,
     scan_sequence: Arc<AtomicU64>,
     cancelled_through: Arc<AtomicU64>,
-    source_tokens: Mutex<SourceTokens>,
+    source_tokens: Mutex<SourceTokens>, // nosemgrep: an in-memory handle for a folder the user picked, not a credential
     pending_drop: Mutex<Option<PathBuf>>,
 }
 
@@ -42,7 +42,7 @@ impl AppState {
             scan_gate: Arc::new(Mutex::new(())),
             scan_sequence: Arc::new(AtomicU64::new(0)),
             cancelled_through: Arc::new(AtomicU64::new(0)),
-            source_tokens: Mutex::new(SourceTokens::default()),
+            source_tokens: Mutex::new(SourceTokens::default()), // nosemgrep: an in-memory handle for a folder the user picked, not a credential
             pending_drop: Mutex::new(None),
         }
     }
