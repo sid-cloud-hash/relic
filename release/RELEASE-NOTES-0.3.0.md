@@ -46,7 +46,8 @@ never published as a binary, plus the work below.
 - The release job builds the NSIS installer and a portable ZIP, writes
   `SHA256SUMS.txt`, verifies the ZIP contents and checksums before upload,
   attaches CycloneDX SBOMs for the npm and Rust dependencies, and records
-  build provenance for tagged releases.
+  build provenance for tagged releases. For a version tag, the files are
+  attached to that tag's GitHub release automatically.
 - Pull requests build the installer, install it silently and check that the
   installed executable matches the build and opens a window.
 - CI runs `npm audit` and `cargo audit` on every change.

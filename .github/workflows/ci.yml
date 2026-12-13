@@ -164,3 +164,39 @@ jobs:
           subject-path: |
             release/RELIC-*-windows-x64-setup.exe
             release/RELIC-*-windows-x64.zip
+
+  release:
+    name: Attach files to the GitHub release
+    # Only a version tag publishes anything. Creating a release on the GitHub
+    # website creates the tag; this job then attaches the installer, ZIP,
+    # checksums and SBOMs built by the package job to that release.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: relic-windows-x64
+          path: dist-release
+      - name: Create the release if needed and upload the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          notes="release/RELEASE-NOTES-${version}.md"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            # No release yet (the tag was pushed directly): create a draft so
+            # nothing becomes public until the owner publishes it.
+            if [ -f "$notes" ]; then
+              gh release create "$TAG" --draft --verify-tag --title "RE.LIC ${version}" --notes-file "$notes"
+            else
+              gh release create "$TAG" --draft --verify-tag --title "RE.LIC ${version}" --generate-notes
+            fi
+          fi
+          find dist-release -type f -print
+          find dist-release -type f \( -name '*.exe' -o -name '*.zip' -o -name 'SHA256SUMS.txt' -o -name '*sbom*.json' \) -print0 |
+            xargs -0 gh release upload "$TAG" --clobber

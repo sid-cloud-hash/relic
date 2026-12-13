@@ -181,8 +181,10 @@ repository also build the NSIS installer, install it silently, verify the
 installed executable against the build and check that a window opens, without
 uploading the binaries. Tags (`v*`) and manual runs build the installer, the
 portable ZIP, `SHA256SUMS.txt` and CycloneDX SBOMs and upload them as a
-workflow artifact; tags also record build provenance. The workflow does not
-publish GitHub releases or sign binaries.
+workflow artifact; for tags it also records build provenance and attaches
+those files to the GitHub release for that tag (creating a draft release if
+none exists). The workflow never publishes a release by itself and does not
+sign binaries.
 
 ## Project layout
 
