@@ -205,7 +205,7 @@ The renderer bundle is written to `dist/`. `bundle.active` is `true` with the
 - the standalone app at `src-tauri/target/release/relic.exe`, or under
   `%CARGO_TARGET_DIR%\release\relic.exe` when `CARGO_TARGET_DIR` is set;
 - a per-user installer at
-  `...\release\bundle\nsis\RE.LIC_0.2.0_x64-setup.exe`.
+  `...\release\bundle\nsis\RE.LIC_0.3.0_x64-setup.exe`.
 
 The installer needs no administrator rights. It installs to
 `%LOCALAPPDATA%\RE.LIC` and creates Desktop and Start Menu **RE.LIC** shortcuts
@@ -227,16 +227,17 @@ never for a distributed build.
 ### Send the app
 
 The primary deliverable is the single-file installer
-`release/RELIC-0.2.0-windows-x64-setup.exe`. A recipient runs it once, then
+`release/RELIC-0.3.0-windows-x64-setup.exe`. A recipient runs it once, then
 clicks the **RE.LIC** icon on the Desktop or Start Menu.
 
-`release/RELIC-0.2.0-windows-x64.zip` is the no-install alternative: the
+`release/RELIC-0.3.0-windows-x64.zip` is the no-install alternative: the
 standalone executable plus `QUICKSTART.md`, this guide, and `SHA256SUMS.txt`.
 Recipients need Windows 10/11 x64 and WebView2; they do not need Rust or
-Node.js. A manual install → launch → demo smoke test passed on Windows 11 on
-2026-11-04 for the 0.1.0 build. No 0.2.0 installer has been built, installed,
-or smoke-tested in this environment yet. Regenerate the checksums after changing
-any packaged file.
+Node.js. Tagged releases are built by the CI `package` job, which also writes
+`SHA256SUMS.txt`; every pull request from this repository builds the installer,
+installs it silently and checks that a window opens. A manual install → launch
+→ demo smoke test last passed on Windows 11 on 2026-11-04 for the 0.1.0 build.
+Regenerate the checksums after changing any packaged file.
 
 Before an E2E run, build the release binary and install the E2E prerequisites:
 
@@ -247,7 +248,7 @@ Before an E2E run, build the release binary and install the E2E prerequisites:
 Then run `npm run test:e2e`. The config fails with an actionable message when
 `tauri-driver` or the release binary is missing.
 
-This suite has not been executed for 0.2.0, and GitHub-hosted Windows runners
+This suite has not been executed for 0.3.0, and GitHub-hosted Windows runners
 are not a usable environment for it: WebView2 Runtime 150 and later ignore the
 `--remote-debugging-port` argument for elevated processes, while hosted runners
 run elevated, so `tauri-driver` cannot create a session. Use a non-elevated

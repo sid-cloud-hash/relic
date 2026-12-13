@@ -1,6 +1,6 @@
 [package]
 name = "relic"
-version = "0.2.0"
+version = "0.3.0"
 description = "A local-first product-archaeology application"
 authors = ["RE.LIC"]
 edition = "2021"

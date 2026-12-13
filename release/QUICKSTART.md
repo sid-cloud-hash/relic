@@ -1,4 +1,4 @@
-# RE.LIC 0.2.0 — Windows quick start
+# RE.LIC 0.3.0 — Windows quick start
 
 RE.LIC is a local-first desktop app for **product archaeology**. Point it at a
 project folder; it reads the folder **read-only** — it never runs your code,
@@ -8,12 +8,12 @@ evidence-linked report, an opportunity graph, and a resurrection plan.
 Everything stays on your device. No account, no cloud, no remote AI.
 
 This guide covers the single-file installer and the no-install zip. The
-installer is distributed as `RELIC-0.2.0-windows-x64-setup.exe`; the zip
+installer is distributed as `RELIC-0.3.0-windows-x64-setup.exe`; the zip
 contains the portable executable and these documents.
 
 ## Install (single icon)
 
-1. Run `RELIC-0.2.0-windows-x64-setup.exe`.
+1. Run `RELIC-0.3.0-windows-x64-setup.exe`.
 2. Windows may show **"Windows protected your PC"** because the installer is
    not code-signed. Choose **More info → Run anyway**. Verify the checksum
    below if you want to confirm the file is intact.
@@ -29,8 +29,8 @@ access. Nothing else is installed or started automatically.
 
 ### No-install option
 
-The zip `RELIC-0.2.0-windows-x64.zip` contains the same app as a portable
-executable. Extract it and double-click `RELIC-0.2.0-windows-x64.exe`. Keep
+The zip `RELIC-0.3.0-windows-x64.zip` contains the same app as a portable
+executable. Extract it and double-click `RELIC-0.3.0-windows-x64.exe`. Keep
 the README files with it if you want them; the app itself is one file.
 
 ## Requirements
@@ -79,8 +79,8 @@ In PowerShell, open the folder containing the downloaded installer or ZIP
 and the accompanying `SHA256SUMS.txt`. Run the line for your download:
 
 ```powershell
-Get-FileHash .\RELIC-0.2.0-windows-x64-setup.exe -Algorithm SHA256
-Get-FileHash .\RELIC-0.2.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\RELIC-0.3.0-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\RELIC-0.3.0-windows-x64.zip -Algorithm SHA256
 ```
 
 Compare the result to the line for that filename in the accompanying
@@ -88,7 +88,7 @@ Compare the result to the line for that filename in the accompanying
 against the separate `SHA256SUMS.txt` inside the extracted folder:
 
 ```powershell
-Get-FileHash .\RELIC-0.2.0-windows-x64.exe -Algorithm SHA256
+Get-FileHash .\RELIC-0.3.0-windows-x64.exe -Algorithm SHA256
 ```
 
 A matching checksum checks file integrity; it does not identify the publisher
@@ -103,13 +103,12 @@ Menu uninstall entry. The Desktop and Start Menu icons are removed.
 
 - **Unsigned installer and app.** SmartScreen will warn; there is no
   code-signing certificate in this build.
-- **No auto-update.** This is a standalone 0.2.0 build.
-- **Automated end-to-end UI tests were not executed** for this package. The
-  renderer test suite passed. Rust unit and integration tests could not be
-  executed on the build host because its application-control policy blocks
-  newly built executables; they compile cleanly. A manual smoke test
-  (install → launch → open demo → report/graph) succeeded on Windows 11 for the
-  0.1.0 build; no 0.2.0 package has been built, installed, or smoke-tested yet.
+- **No auto-update.** Install a newer version over this one to update.
+- **Automated end-to-end UI tests have not been run.** Every pull request
+  builds this installer on a GitHub-hosted Windows runner, installs it
+  silently, checks that the installed program matches the build and that a
+  window opens. The full Scan → Vault → Markdown journey is still checked by
+  hand.
 - **Corporate device policies.** If Windows reports *"blocked by your
   organization's Device Guard policy"*, the machine's application-control
   policy rejects unsigned executables. That is an IT policy decision, not an
