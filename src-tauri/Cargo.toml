@@ -3,6 +3,7 @@ name = "relic"
 version = "0.3.0"
 description = "A local-first product-archaeology application"
 authors = ["RE.LIC"]
+license = "MIT"
 edition = "2021"
 
 [build-dependencies]

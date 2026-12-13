@@ -272,5 +272,6 @@ returns only the saved file name.
 
 ## License
 
-RE.LIC is proprietary. See [LICENSE](LICENSE) for the current terms. No open
-source license is granted by this repository.
+RE.LIC is open source under the [MIT License](LICENSE). You may use, modify
+and redistribute it, including commercially, as long as the copyright and
+licence notice stay with it.

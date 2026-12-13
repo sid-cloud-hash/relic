@@ -61,6 +61,14 @@ never published as a binary, plus the work below.
   three Clippy errors.
 - Installer and portable checksum manifests now list the files that actually
   sit beside them.
+- Rust dependencies updated to versions with published security fixes:
+  cookie, serde_json, url, tokio, and rusqlite 0.44 with its newer bundled
+  SQLite. `cargo audit` now reports no vulnerabilities.
+
+### Licence
+
+- RE.LIC is now open source under the MIT License, replacing the earlier
+  evaluation-only notice.
 
 ## Upgrade and data retention
 
