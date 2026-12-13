@@ -100,7 +100,7 @@ export function HomeScreen({
     const next = visible[Math.min(deleted.index, visible.length - 1)] as
       | ArtifactSummaryDto
       | undefined;
-    const target = (next && openButtons.current.get(next.id)) || vaultHeading.current;
+    const target = (next && openButtons.current.get(next.id)) ?? vaultHeading.current;
     target?.focus();
   }, [visible]);
 

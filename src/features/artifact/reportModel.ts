@@ -48,9 +48,9 @@ const DEBT_RULES = new Set([
 
 const TESTING_RULES = new Set(["finding.tests-missing", "finding.test-ratio"]);
 
-export const SECRET_RULE = "finding.secret";
+export const LEAK_RULE_ID = "finding.secret";
 
-const SECURITY_RULES = new Set(["finding.risk-pattern", SECRET_RULE]);
+const SECURITY_RULES = new Set(["finding.risk-pattern", LEAK_RULE_ID]);
 
 export type FindingGroups = {
   architecture: FindingDto[];
@@ -85,7 +85,7 @@ export function classifyFindings(findings: FindingDto[]): FindingGroups {
     // Leaked credentials lead the security section; the sort is stable otherwise.
     security: take((finding) => SECURITY_RULES.has(finding.ruleId)).sort(
       (left, right) =>
-        Number(right.ruleId === SECRET_RULE) - Number(left.ruleId === SECRET_RULE)
+        Number(right.ruleId === LEAK_RULE_ID) - Number(left.ruleId === LEAK_RULE_ID)
     ),
     dormancy: take((finding) => finding.ruleId === "finding.dormancy"),
     dependencyNotes: take(isDependencyFinding),

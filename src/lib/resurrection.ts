@@ -49,8 +49,8 @@ const ECOSYSTEM_LABELS: Record<string, string> = {
 const TEST_RULES = new Set(["finding.tests-missing", "finding.test-ratio"]);
 const DOC_RULE = "finding.documentation";
 const RISK_RULE = "finding.risk-pattern";
-const SECRET_RULE = "finding.secret";
-const SECURITY_RULES = new Set([RISK_RULE, SECRET_RULE]);
+const LEAK_RULE_ID = "finding.secret";
+const SECURITY_RULES = new Set([RISK_RULE, LEAK_RULE_ID]);
 // Highest score a project with possible leaked credentials can get: below "Good".
 const CREDENTIAL_SCORE_CAP = 74;
 

@@ -1,4 +1,4 @@
-import { memo, useState, type JSX } from "react";
+import { memo, useState, type ReactElement } from "react";
 import type { EvidenceDto, FindingDto } from "../../app/model";
 import { ClaimBadge } from "../../components/ClaimBadge";
 import { EvidenceList } from "../../components/EvidenceList";
@@ -11,7 +11,7 @@ export const FindingCard = memo(function FindingCard({
 }: {
   finding: FindingDto;
   evidenceById: Map<string, EvidenceDto>;
-}): JSX.Element {
+}): ReactElement {
   return (
     <article className="claim-card" data-severity={finding.severity}>
       <header className="claim-card-header">
@@ -42,7 +42,7 @@ export function FindingSection({
   findings: FindingDto[];
   evidenceById: Map<string, EvidenceDto>;
   emptyNote?: string;
-}): JSX.Element | null {
+}): ReactElement | null {
   const [limit, setLimit] = useState(FINDING_PAGE_SIZE);
 
   if (findings.length === 0) {
