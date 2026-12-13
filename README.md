@@ -12,7 +12,7 @@ sends it anywhere: no account, no cloud, no remote AI.
 ## Download
 
 **Windows 10/11 x64:** download `RELIC-0.3.0-windows-x64-setup.exe` from the
-[latest release](https://github.com/sid-cloud-hash/relic/releases/latest) and
+[0.3.0 preview release](https://github.com/sid-cloud-hash/relic/releases/tag/v0.3.0) and
 run it. It installs for your user only and needs no administrator rights.
 
 - The installer is not code-signed yet, so Windows SmartScreen warns on first
@@ -134,7 +134,7 @@ on Windows 11 and current Windows 10). No Rust or Node.js is needed to run the
 app.
 
 Download the installer from the
-[latest release](https://github.com/sid-cloud-hash/relic/releases/latest), or
+[0.3.0 preview release](https://github.com/sid-cloud-hash/relic/releases/tag/v0.3.0), or
 build it yourself with the steps below; either way the result is a single
 `RELIC-0.3.0-windows-x64-setup.exe`.
 
