@@ -54,8 +54,8 @@ describe("HomeScreen", () => {
   it("offers excavation, the demo specimen, and the artifact list", () => {
     renderHome([artifact]);
 
-    expect(screen.getByRole("button", { name: /excavate a folder/i })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /open demo specimen/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^scan a folder$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /view a sample report/i })).toBeEnabled();
     expect(screen.getByText("relic-mini-repo")).toBeVisible();
     expect(screen.getByRole("list")).toBeVisible();
   });
@@ -71,7 +71,7 @@ describe("HomeScreen", () => {
   it("shows a quiet empty state", () => {
     renderHome([]);
 
-    expect(screen.getByText(/no specimens yet/i)).toBeVisible();
+    expect(screen.getByText(/no reports yet/i)).toBeVisible();
   });
 
   it("triggers both actions", () => {
@@ -79,8 +79,8 @@ describe("HomeScreen", () => {
     const onOpenDemo = vi.fn();
     renderHome([], { onExcavate, onOpenDemo });
 
-    fireEvent.click(screen.getByRole("button", { name: /excavate a folder/i }));
-    fireEvent.click(screen.getByRole("button", { name: /open demo specimen/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /^scan a folder$/i })[0]);
+    fireEvent.click(screen.getByRole("button", { name: /view a sample report/i }));
     expect(onExcavate).toHaveBeenCalledTimes(1);
     expect(onOpenDemo).toHaveBeenCalledTimes(1);
   });
@@ -93,19 +93,19 @@ describe("HomeScreen", () => {
     expect(onDeleteArtifact).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("button", { name: "Delete artifact" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete report" })).toBeNull();
     expect(onDeleteArtifact).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /delete relic-mini-repo/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete artifact" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete report" }));
     expect(onDeleteArtifact).toHaveBeenCalledWith(artifact);
   });
 
   it("shows a loading state before the vault resolves", () => {
     renderHome([], { loading: true });
 
-    expect(screen.getByRole("status", { name: /loading artifacts/i })).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Local artifacts" }).closest("section")).toHaveAttribute(
+    expect(screen.getByRole("status", { name: /loading saved reports/i })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Saved reports" }).closest("section")).toHaveAttribute(
       "aria-busy",
       "true"
     );
@@ -114,17 +114,17 @@ describe("HomeScreen", () => {
   it("filters and sorts artifacts", () => {
     renderHome([older, newer]);
 
-    fireEvent.change(screen.getByLabelText(/search artifacts/i), {
+    fireEvent.change(screen.getByLabelText(/search reports/i), {
       target: { value: "client" }
     });
     expect(screen.getByText("relic-client")).toBeVisible();
     expect(screen.queryByText("relic-server")).toBeNull();
 
-    fireEvent.change(screen.getByLabelText(/search artifacts/i), { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText(/sort artifacts/i), { target: { value: "name" } });
+    fireEvent.change(screen.getByLabelText(/search reports/i), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText(/sort reports/i), { target: { value: "name" } });
     expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("relic-client");
 
-    fireEvent.change(screen.getByLabelText(/sort artifacts/i), { target: { value: "status" } });
+    fireEvent.change(screen.getByLabelText(/sort reports/i), { target: { value: "status" } });
     expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("relic-server");
   });
 
@@ -151,10 +151,10 @@ describe("HomeScreen", () => {
   it("explains when a search has no matches", () => {
     renderHome([artifact]);
 
-    fireEvent.change(screen.getByLabelText(/search artifacts/i), {
+    fireEvent.change(screen.getByLabelText(/search reports/i), {
       target: { value: "nothing-matches" }
     });
-    expect(screen.getByText(/no artifacts match/i)).toBeVisible();
+    expect(screen.getByText(/no reports match/i)).toBeVisible();
   });
 
   it("renders only the filtered rows when searching a large vault", () => {
@@ -167,7 +167,7 @@ describe("HomeScreen", () => {
 
     expect(document.querySelectorAll(".vault-list .vault-row")).toHaveLength(300);
 
-    fireEvent.change(screen.getByLabelText(/search artifacts/i), {
+    fireEvent.change(screen.getByLabelText(/search reports/i), {
       target: { value: "repo-299" }
     });
 
@@ -185,5 +185,29 @@ describe("HomeScreen", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/couldn’t be read/i);
     fireEvent.click(screen.getByRole("button", { name: /retry/i }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Rescan on every saved report, not only those with history", () => {
+    const onRescanArtifact = vi.fn();
+    renderHome([older, newer], { onRescanArtifact });
+
+    const buttons = screen.getAllByRole("button", { name: /^rescan /i });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Rescan relic-client" }));
+    expect(onRescanArtifact).toHaveBeenCalledWith(older);
+  });
+
+  it("moves focus to the next report after a delete, then to the heading", () => {
+    const { rerender } = renderHome([newer, older]);
+
+    fireEvent.click(screen.getByRole("button", { name: /delete relic-server/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete report" }));
+    rerender(<HomeScreen artifacts={[older]} loading={false} error={null} {...handlers} />);
+    expect(screen.getByRole("button", { name: /^relic-client / })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: /delete relic-client/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete report" }));
+    rerender(<HomeScreen artifacts={[]} loading={false} error={null} {...handlers} />);
+    expect(screen.getByRole("heading", { name: "Saved reports" })).toHaveFocus();
   });
 });

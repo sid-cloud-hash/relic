@@ -1,4 +1,5 @@
 import type { ArtifactDto, EvidenceDto, FindingDto, Severity } from "@/app/model";
+import { isCredentialEvidence } from "./evidence";
 
 export type ReadinessTone = "strong" | "fair" | "weak";
 
@@ -50,6 +51,16 @@ const ECOSYSTEM_LABELS: Record<string, string> = {
 const TEST_RULES = new Set(["finding.tests-missing", "finding.test-ratio"]);
 const DOC_RULE = "finding.documentation";
 const RISK_RULE = "finding.risk-pattern";
+const SECRET_RULE = "finding.secret";
+const SECURITY_RULES = new Set([RISK_RULE, SECRET_RULE]);
+// Highest score a project with possible leaked credentials can get: below "Good".
+const CREDENTIAL_SCORE_CAP = 74;
+
+function credentialPaths(artifact: ArtifactDto): string[] {
+  return [
+    ...new Set(artifact.evidence.filter(isCredentialEvidence).map((item) => item.relativePath))
+  ];
+}
 
 function severityRank(severity: Severity): number {
   return SEVERITY_RANK[severity];
@@ -102,10 +113,11 @@ export function topBlockers(artifact: ArtifactDto, limit = 3): FindingDto[] {
 export function readinessSummary(artifact: ArtifactDto): ReadinessSummary {
   const profile = artifact.profile;
   const high = artifact.findings.filter((finding) => finding.severity === "high").length;
-  const risk = artifact.findings.filter((finding) => finding.ruleId === RISK_RULE).length;
+  const risk = artifact.findings.filter((finding) => SECURITY_RULES.has(finding.ruleId)).length;
   const highRisk = artifact.findings.filter(
-    (finding) => finding.ruleId === RISK_RULE && finding.severity === "high"
+    (finding) => SECURITY_RULES.has(finding.ruleId) && finding.severity === "high"
   ).length;
+  const leakedFiles = credentialPaths(artifact).length;
   const testFiles = profile?.testFiles ?? 0;
   const testRatio = profile?.testRatio ?? 0;
   const docs = profile?.documentationFiles ?? 0;
@@ -121,12 +133,23 @@ export function readinessSummary(artifact: ArtifactDto): ReadinessSummary {
     artifact.status === "complete" ? 10 : artifact.status === "partial" ? 4 : 0;
   const score = Math.max(
     0,
-    Math.min(100, testPoints + docPoints + entryPointsScore + findingPoints + securityPoints + completeness)
+    Math.min(
+      leakedFiles > 0 ? CREDENTIAL_SCORE_CAP : 100,
+      testPoints + docPoints + entryPointsScore + findingPoints + securityPoints + completeness
+    )
   );
 
   const signals: ReadinessSignal[] = [
     {
-      label: "Test coverage signal",
+      label: "Possible leaked credentials",
+      detail:
+        leakedFiles === 0
+          ? "No credential markers found."
+          : `${leakedFiles} file${leakedFiles === 1 ? "" : "s"}`,
+      ok: leakedFiles === 0
+    },
+    {
+      label: "Tests present",
       detail:
         testFiles > 0
           ? `${testFiles} test file${testFiles === 1 ? "" : "s"} (${Math.round(testRatio * 100)}% of code files)`
@@ -174,10 +197,10 @@ export function readinessSummary(artifact: ArtifactDto): ReadinessSummary {
     tone,
     label:
       tone === "strong"
-        ? "Ready to resume"
+        ? "Good"
         : tone === "fair"
-          ? "Needs targeted repair"
-          : "High-risk revival",
+          ? "Needs work"
+          : "At risk",
     signals
   };
 }
@@ -190,8 +213,8 @@ export function buildRunbook(
   const steps: RunbookStep[] = [];
   const profile = artifact.profile;
   const highBlockers = blockers.filter((finding) => finding.severity === "high");
-  const security = artifact.findings.filter((finding) => finding.ruleId === RISK_RULE);
-  const secrets = artifact.evidence.filter((item) => item.category === "secret");
+  const security = artifact.findings.filter((finding) => SECURITY_RULES.has(finding.ruleId));
+  const secrets = credentialPaths(artifact);
   const testFindings = artifact.findings.filter((finding) => TEST_RULES.has(finding.ruleId));
   const docFindings = artifact.findings.filter((finding) => finding.ruleId === DOC_RULE);
   const dependencyFindings = artifact.findings.filter((finding) =>
@@ -212,11 +235,17 @@ export function buildRunbook(
   if (security.length > 0 || secrets.length > 0) {
     steps.push({
       id: "secrets",
-      title: "Review credential-shaped matches",
+      title:
+        secrets.length > 0
+          ? "Rotate possible leaked credentials"
+          : "Review risky code patterns",
       detail:
-        "Open each flagged relative path and confirm whether the match is a live credential. RE.LIC stored only a redacted marker, never the value. Rotate anything real before publishing.",
-      severity: highBlockers.some((finding) => finding.ruleId === RISK_RULE) ? "high" : "medium",
-      evidencePaths: relativePaths(security, evidenceById)
+        "Open each flagged file and confirm whether the match is a live credential or risky call. RE.LIC stored only a redacted marker, never the value. Rotate anything real, move it to an environment variable or secret store, and remove it from Git history before publishing.",
+      severity:
+        secrets.length > 0 || highBlockers.some((finding) => SECURITY_RULES.has(finding.ruleId))
+          ? "high"
+          : "medium",
+      evidencePaths: [...new Set([...secrets, ...relativePaths(security, evidenceById)])].slice(0, 6)
     });
   }
 
@@ -224,7 +253,7 @@ export function buildRunbook(
   if (testFiles === 0 || testFindings.length > 0) {
     steps.push({
       id: "tests",
-      title: "Restore a runnable test harness",
+      title: "Add a runnable test",
       detail:
         "Add the smallest test that exercises the primary entry point, wire it into one documented command, and make it pass before changing behavior. The scan counts test files; it does not run them.",
       severity: testFindings.some((finding) => finding.severity === "high") ? "high" : "medium",
@@ -267,24 +296,11 @@ export function buildRunbook(
     evidencePaths: relativePaths(artifact.findings.filter((finding) => finding.ruleId.startsWith("stack.")), evidenceById)
   });
 
-  if (artifact.opportunities.length > 0 || artifact.resurrections.length > 0) {
-    steps.push({
-      id: "scope",
-      title: "Choose one resurrection scope",
-      detail:
-        artifact.opportunities[0]?.title
-          ? `Start from “${artifact.opportunities[0].title}”. Keep the first release to one capability and its evidence.`
-          : "Choose one capability and one target user before adding new scope.",
-      severity: "low",
-      evidencePaths: relativePaths(artifact.findings.slice(0, 3), evidenceById)
-    });
-  }
-
   steps.push({
     id: "rescan",
-    title: "Re-scan and compare",
+    title: "Rescan and compare",
     detail:
-      "Use Rescan and compare after the repair. New and resolved findings are derived from the stored scans, so no folder path is needed for the comparison.",
+      "Rescan the folder after your fixes. The new report lists what was added and resolved since this scan.",
     severity: "low",
     evidencePaths: []
   });
@@ -313,23 +329,23 @@ export function buildAgentPrompt(
   evidenceById: Map<string, EvidenceDto>
 ): string {
   const lines: string[] = [];
-  lines.push(`# Resurrection SPEC: ${artifact.sourceName}`);
+  lines.push(`# Fix-it SPEC: ${artifact.sourceName}`);
   lines.push("");
   lines.push(
-    "You are continuing work on a recovered local project. Treat this document as the source of truth for the first repair pass."
+    "You are fixing issues found by a RE.LIC health check of a local project. Treat this document as the source of truth for the first repair pass."
   );
   lines.push("");
   lines.push("## Current state");
   lines.push(`- Source: ${artifact.sourceName}`);
   lines.push(`- Scanned: ${artifact.scannedAt}`);
   lines.push(`- Scan status: ${artifact.status}`);
-  lines.push(`- Readiness: ${brief.readiness.score}/100 (${brief.readiness.label})`);
+  lines.push(`- Health score: ${brief.readiness.score}/100 (${brief.readiness.label})`);
   lines.push(
     `- Stack: ${brief.stack.length > 0 ? brief.stack.join(", ") : "Not determined"}`
   );
   lines.push(`- Entry points: ${brief.entryPoints}`);
   lines.push("");
-  lines.push("## Readiness signals");
+  lines.push("## Health signals");
   for (const signal of brief.readiness.signals) {
     lines.push(`- [${signal.ok ? "ok" : "gap"}] ${signal.label}: ${signal.detail}`);
   }
@@ -343,7 +359,7 @@ export function buildAgentPrompt(
     }
   }
   lines.push("");
-  lines.push("## Resurrection runbook");
+  lines.push("## Fix-it plan");
   brief.runbook.forEach((step, index) => {
     lines.push(`${index + 1}. **${step.title}** — ${step.detail}`);
     if (step.evidencePaths.length > 0) {
@@ -353,10 +369,10 @@ export function buildAgentPrompt(
   lines.push("");
   lines.push("## Constraints");
   lines.push("- Keep the project local-first; do not add network calls, telemetry, or cloud services.");
-  lines.push("- Do not run untrusted scripts, Git hooks, or package lifecycle scripts from the recovered project.");
-  lines.push("- Preserve existing behavior unless a runbook step explicitly changes it.");
+  lines.push("- Do not run untrusted scripts, Git hooks, or package lifecycle scripts from the scanned project.");
+  lines.push("- Preserve existing behavior unless a plan step explicitly changes it.");
   lines.push("- Never commit credentials. If a redacted match is real, rotate it outside the repository.");
-  lines.push("- Keep changes small and verify each runbook step before moving to the next.");
+  lines.push("- Keep changes small and verify each plan step before moving to the next.");
   lines.push("");
   lines.push("## Done criteria");
   lines.push("- The build command and one test command run cleanly from a fresh checkout.");

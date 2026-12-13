@@ -42,7 +42,7 @@ export function AppShell({
               Settings
             </button>
           ) : null}
-          <p className="product-posture">Local-first archaeology</p>
+          <p className="product-posture">Offline · read-only</p>
         </div>
       </header>
       <main className="app-main" id="main" tabIndex={-1}>

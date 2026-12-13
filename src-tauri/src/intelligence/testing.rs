@@ -32,9 +32,14 @@ pub(crate) fn assess(
     dependencies: &[Dependency],
 ) -> (Vec<Evidence>, Vec<Finding>) {
     let measured: Vec<&FileFacts> = facts.iter().filter(|item| !item.generated).collect();
+    // Markup, styles and SQL migrations are rarely unit-tested, so they do not
+    // count as source files that lack tests.
     let code_files = measured
         .iter()
-        .filter(|item| item.kind == crate::detectors::FactKind::Code)
+        .filter(|item| {
+            item.kind == crate::detectors::FactKind::Code
+                && !matches!(item.language, Some("HTML" | "CSS" | "SQL"))
+        })
         .count() as u32;
     let test_files = measured
         .iter()
@@ -52,10 +57,7 @@ pub(crate) fn assess(
         test_files as f32 / total as f32
     };
 
-    let anchor = measured
-        .first()
-        .map(|item| item.relative_path.clone())
-        .unwrap_or_else(|| ".".to_string());
+    let anchor = super::summary_anchor(facts);
     let ratio_row = evidence_row(
         "testing",
         format!(
@@ -271,5 +273,30 @@ mod tests {
         assert!(findings
             .iter()
             .any(|finding| finding.rule_id == "finding.tests-missing"));
+    }
+
+    #[test]
+    fn markup_styles_and_migrations_are_not_source_files() {
+        let mut facts = code_files(2);
+        facts.push(facts_for("index.html", FactKind::Code, Some("HTML"), 5));
+        facts.push(facts_for("src/app.css", FactKind::Code, Some("CSS"), 5));
+        facts.push(facts_for(
+            "db/0001_init.sql",
+            FactKind::Code,
+            Some("SQL"),
+            5,
+        ));
+        facts.insert(0, facts_for(".env", FactKind::Config, None, 2));
+        facts.push(facts_for("package.json", FactKind::Manifest, None, 5));
+
+        let (evidence, _) = assess(&facts, &[]);
+        let ratio = evidence
+            .iter()
+            .find(|row| row.rule_id == "testing.ratio")
+            .expect("ratio evidence");
+        assert!(ratio
+            .observation
+            .contains("0 test files and 2 source files"));
+        assert_eq!(ratio.relative_path, "package.json");
     }
 }

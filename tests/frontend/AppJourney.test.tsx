@@ -73,25 +73,24 @@ describe("App demo journey", () => {
     loadDemo.mockResolvedValue(demoArtifact);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open demo specimen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View a sample report" }));
     expect(
-      await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })
+      await screen.findByRole("heading", { name: /relic-mini-repo: health report/i })
     ).toBeVisible();
-    expect(screen.getAllByText("DEMO SPECIMEN").length).toBeGreaterThanOrEqual(2);
-    const graphSection = screen
-      .getByRole("heading", { name: "Opportunity graph" })
-      .closest("section");
+    expect(screen.getAllByText("SAMPLE DATA").length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole("button", { name: "Expand Product ideas (experimental)" }));
+    const graphSection = screen.getByRole("heading", { name: "Idea map" }).closest("section");
     expect(graphSection).not.toBeNull();
-    expect(within(graphSection as HTMLElement).getByText("DEMO SPECIMEN")).toBeVisible();
+    expect(within(graphSection as HTMLElement).getByText("SAMPLE DATA")).toBeVisible();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Open resurrection" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "View plan" })[0]);
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Resurrection" })
+      await screen.findByRole("heading", { level: 1, name: demoArtifact.resurrections[0].title })
     ).toBeVisible();
     expect(screen.getAllByText(demoArtifact.resurrections[0].title).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("DEMO SPECIMEN").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("SAMPLE DATA").length).toBeGreaterThanOrEqual(2);
     await waitFor(() =>
-      expect(screen.getByRole("heading", { level: 1, name: "Resurrection" })).toHaveFocus()
+      expect(screen.getByRole("heading", { level: 1, name: demoArtifact.resurrections[0].title })).toHaveFocus()
     );
 
     expect(loadDemo).toHaveBeenCalledTimes(1);
@@ -116,8 +115,8 @@ describe("App demo journey", () => {
     expect(await screen.findByLabelText(/default exclusions/i)).toHaveValue("dist");
     expect(screen.getByRole("checkbox", { name: /reduce motion/i })).toBeChecked();
 
-    fireEvent.click(screen.getByRole("button", { name: "Vault" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reports" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
 
     await waitFor(() =>
@@ -160,8 +159,8 @@ describe("App demo journey", () => {
     exportArtifactMarkdown.mockResolvedValue("relic-relic-mini-repo-2026-09-23.md");
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open demo specimen" }));
-    await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i });
+    fireEvent.click(await screen.findByRole("button", { name: "View a sample report" }));
+    await screen.findByRole("heading", { name: /relic-mini-repo: health report/i });
     fireEvent.click(screen.getByRole("button", { name: "Export Markdown" }));
 
     expect(exportArtifactMarkdown).toHaveBeenCalledWith(demoArtifact.id);
@@ -177,31 +176,30 @@ describe("App demo journey", () => {
     scanSource.mockResolvedValue(artifactFixture);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     expect(
-      await screen.findByRole("heading", { name: /examine a folder on this device/i })
+      await screen.findByRole("heading", { name: /choose a project folder to check/i })
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
     await waitFor(() => expect(scanSource).toHaveBeenCalledWith(selectedPath, [], expect.any(Function)));
     expect(
-      await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })
+      await screen.findByRole("heading", { name: /relic-mini-repo: health report/i })
     ).toBeVisible();
-    expect(screen.getByRole("img", { name: /opportunity graph/i })).toBeVisible();
-    const graphSection = screen
-      .getByRole("heading", { name: "Opportunity graph" })
-      .closest("section");
+    fireEvent.click(screen.getByRole("button", { name: "Expand Product ideas (experimental)" }));
+    expect(screen.getByRole("img", { name: /idea map/i })).toBeVisible();
+    const graphSection = screen.getByRole("heading", { name: "Idea map" }).closest("section");
     expect(graphSection).not.toBeNull();
-    expect(within(graphSection as HTMLElement).queryByText("DEMO SPECIMEN")).toBeNull();
+    expect(within(graphSection as HTMLElement).queryByText("SAMPLE DATA")).toBeNull();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Open resurrection" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "View plan" })[0]);
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Resurrection" })
+      await screen.findByRole("heading", { level: 1, name: artifactFixture.resurrections[0].title })
     ).toBeVisible();
     expect(scanSource).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["Settings", "Vault"])(
+  it.each(["Settings", "Reports"])(
     "keeps %s open when a background scan finishes",
     async (destination) => {
       listArtifacts
@@ -216,7 +214,7 @@ describe("App demo journey", () => {
       );
       render(<App />);
 
-      fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+      fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
       fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
       expect(await screen.findByRole("button", { name: "Cancel scan" })).toBeVisible();
       fireEvent.click(screen.getByRole("button", { name: destination }));
@@ -225,12 +223,12 @@ describe("App demo journey", () => {
         resolveScan(artifactFixture);
       });
 
-      expect(screen.queryByRole("heading", { name: /evidence from relic-mini-repo/i })).toBeNull();
+      expect(screen.queryByRole("heading", { name: /relic-mini-repo: health report/i })).toBeNull();
       if (destination === "Settings") {
         expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
-        fireEvent.click(screen.getByRole("button", { name: "Vault" }));
+        fireEvent.click(screen.getByRole("button", { name: "Reports" }));
       }
-      expect(screen.getByRole("heading", { name: "Local artifacts" })).toBeVisible();
+      expect(screen.getByRole("heading", { name: "Saved reports" })).toBeVisible();
       // The Vault refresh is unresolved, so this row must come from the scan result.
       expect(screen.getByRole("button", { name: /^relic-mini-repo / })).toBeVisible();
       expect(cancelScan).not.toHaveBeenCalled();
@@ -243,11 +241,11 @@ describe("App demo journey", () => {
     scanSource.mockResolvedValue(artifactFixture);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
-    await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i });
+    await screen.findByRole("heading", { name: /relic-mini-repo: health report/i });
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to vault" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to reports" }));
 
     await waitFor(() => expect(listArtifacts).toHaveBeenCalledTimes(2));
     expect(
@@ -268,15 +266,15 @@ describe("App demo journey", () => {
     scanSource.mockResolvedValue(artifactFixture);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
-    await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i });
+    await screen.findByRole("heading", { name: /relic-mini-repo: health report/i });
 
     await act(async () => {
       resolveInitialList([]);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to vault" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to reports" }));
     await waitFor(() => expect(listArtifacts).toHaveBeenCalledTimes(2));
 
     expect(screen.getByRole("button", { name: /^relic-mini-repo / })).toBeVisible();
@@ -295,11 +293,11 @@ describe("App demo journey", () => {
     scanSource.mockResolvedValue(artifactFixture);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
-    await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i });
+    await screen.findByRole("heading", { name: /relic-mini-repo: health report/i });
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to vault" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to reports" }));
     await waitFor(() => expect(listArtifacts).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole("button", { name: /^relic-mini-repo / })).toBeVisible();
 
@@ -317,7 +315,7 @@ describe("App demo journey", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /^relic-mini-repo / }));
 
-    expect(await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: /relic-mini-repo: health report/i })).toBeVisible();
     expect(getArtifact).toHaveBeenCalledWith(artifactFixture.id);
     expect(scanSource).not.toHaveBeenCalled();
   });
@@ -329,7 +327,7 @@ describe("App demo journey", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /^relic-mini-repo / }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/no longer in the local vault/i);
+    expect(await screen.findByRole("status")).toHaveTextContent(/no longer saved on this PC/i);
     await waitFor(() => expect(listArtifacts).toHaveBeenCalledTimes(2));
   });
 
@@ -343,19 +341,19 @@ describe("App demo journey", () => {
     );
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
     fireEvent.click(await screen.findByRole("button", { name: "Cancel scan" }));
 
     expect(cancelScan).toHaveBeenCalledTimes(1);
     expect(
-      await screen.findByRole("heading", { name: /examine a folder on this device/i })
+      await screen.findByRole("heading", { name: /choose a project folder to check/i })
     ).toBeVisible();
 
     await act(async () => {
       resolveScan(artifactFixture);
     });
-    expect(screen.queryByRole("heading", { name: /evidence from relic-mini-repo/i })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /relic-mini-repo: health report/i })).toBeNull();
   });
 
   it("ignores a late demo load after navigating away", async () => {
@@ -367,17 +365,17 @@ describe("App demo journey", () => {
     );
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open demo specimen" }));
-    fireEvent.click(screen.getByRole("button", { name: "Excavate a folder" }));
-    await screen.findByRole("heading", { name: /examine a folder on this device/i });
+    fireEvent.click(await screen.findByRole("button", { name: "View a sample report" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Scan a folder" })[0]);
+    await screen.findByRole("heading", { name: /choose a project folder to check/i });
 
     await act(async () => {
       resolveDemo(demoArtifact);
     });
 
-    expect(screen.queryByRole("heading", { name: /evidence from relic-mini-repo/i })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /relic-mini-repo: health report/i })).toBeNull();
     expect(
-      screen.getByRole("heading", { name: /examine a folder on this device/i })
+      screen.getByRole("heading", { name: /choose a project folder to check/i })
     ).toBeVisible();
   });
 
@@ -389,10 +387,12 @@ describe("App demo journey", () => {
     });
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
 
-    expect(await screen.findByText("The folder couldn’t be opened.")).toBeVisible();
+    expect(
+      await screen.findByText("The folder couldn’t be opened. Check it still exists, then retry.")
+    ).toBeVisible();
     expect(document.body.textContent).not.toContain("secret-folder");
     expect(screen.getByRole("button", { name: "Retry scan" })).toBeEnabled();
   });
@@ -404,14 +404,14 @@ describe("App demo journey", () => {
       .mockResolvedValueOnce(artifactFixture);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/couldn’t be opened/i);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry scan" }));
 
     expect(
-      await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })
+      await screen.findByRole("heading", { name: /relic-mini-repo: health report/i })
     ).toBeVisible();
     expect(scanSource).toHaveBeenCalledTimes(2);
     expect(scanSource).toHaveBeenNthCalledWith(
@@ -427,7 +427,7 @@ describe("App demo journey", () => {
     scanSource.mockResolvedValue(artifactFixture);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.change(screen.getByLabelText(/skip folders or files/i), {
       target: { value: "node_modules, dist\n  docs  \nnode_modules" }
     });
@@ -440,14 +440,14 @@ describe("App demo journey", () => {
         expect.any(Function)
       )
     );
-    expect(await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: /relic-mini-repo: health report/i })).toBeVisible();
   });
 
   it("refuses more exclusions than a scan accepts", async () => {
     const entries = Array.from({ length: 33 }, (_, index) => `skip-${index}`).join("\n");
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.change(screen.getByLabelText(/skip folders or files/i), {
       target: { value: entries }
     });
@@ -469,7 +469,7 @@ describe("App demo journey", () => {
     );
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
     await waitFor(() => expect(scanSource).toHaveBeenCalled());
 
@@ -502,14 +502,14 @@ describe("App demo journey", () => {
     scanSource.mockRejectedValue({ code: "InaccessibleSource" });
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Excavate a folder" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
     await screen.findByRole("alert");
 
     fireEvent.click(screen.getByRole("button", { name: "Choose another folder" }));
 
     expect(
-      await screen.findByRole("heading", { name: /examine a folder on this device/i })
+      await screen.findByRole("heading", { name: /choose a project folder to check/i })
     ).toBeVisible();
     expect(screen.getByRole("button", { name: /select folder/i })).toBeEnabled();
   });
@@ -522,10 +522,10 @@ describe("App demo journey", () => {
     fireEvent.click(await screen.findByRole("button", { name: /delete relic-mini-repo/i }));
     expect(deleteArtifact).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete artifact" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete report" }));
 
     await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith(artifactFixture.id));
-    expect(await screen.findByText("Artifact deleted from this device.")).toBeVisible();
+    expect(await screen.findByText("Report deleted from this PC.")).toBeVisible();
     expect(screen.queryByRole("button", { name: /^relic-mini-repo / })).toBeNull();
   });
 
@@ -533,15 +533,79 @@ describe("App demo journey", () => {
     loadDemo.mockResolvedValue({ ...demoArtifact, resurrections: [] });
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open demo specimen" }));
-    await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i });
-    fireEvent.click(screen.getAllByRole("button", { name: "Open resurrection" })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "View a sample report" }));
+    await screen.findByRole("heading", { name: /relic-mini-repo: health report/i });
+    fireEvent.click(screen.getByRole("button", { name: "Expand Product ideas (experimental)" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "View plan" })[0]);
 
-    expect(await screen.findByText("This resurrection plan is unavailable.")).toBeVisible();
+    expect(await screen.findByText("This plan isn’t part of the saved report.")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Back to report" }));
     expect(
-      await screen.findByRole("heading", { name: /evidence from relic-mini-repo/i })
+      await screen.findByRole("heading", { name: /relic-mini-repo: health report/i })
     ).toBeVisible();
+  });
+
+  it("rescans a saved report through the picker when its folder isn't held", async () => {
+    listArtifacts.mockResolvedValue([artifactSummaryFixture]);
+    selectSourceDirectory.mockResolvedValue("picked-token");
+    scanSource.mockResolvedValue(artifactFixture);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Rescan relic-mini-repo" }));
+
+    await waitFor(() =>
+      expect(scanSource).toHaveBeenCalledWith("picked-token", [], expect.any(Function))
+    );
+    expect(selectSourceDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it("rescans from the report header with the folder from this session", async () => {
+    selectSourceDirectory.mockResolvedValue("session-token");
+    scanSource.mockResolvedValue(artifactFixture);
+    render(<App />);
+
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
+    await screen.findByRole("heading", { name: /relic-mini-repo: health report/i });
+
+    fireEvent.click(screen.getByRole("button", { name: "Rescan relic-mini-repo" }));
+
+    await waitFor(() => expect(scanSource).toHaveBeenCalledTimes(2));
+    expect(scanSource).toHaveBeenLastCalledWith("session-token", [], expect.any(Function));
+    expect(selectSourceDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it("scans a dropped folder with the skip list typed on the New scan screen", async () => {
+    takeDroppedSource.mockResolvedValue(null);
+    scanSource.mockResolvedValue(artifactFixture);
+    render(<App />);
+
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
+    fireEvent.change(await screen.findByLabelText(/skip folders or files/i), {
+      target: { value: "examples" }
+    });
+    takeDroppedSource.mockResolvedValueOnce("drop-token");
+
+    await waitFor(
+      () => expect(scanSource).toHaveBeenCalledWith("drop-token", ["examples"], expect.any(Function)),
+      { timeout: 3000 }
+    );
+  });
+
+  it("ignores a folder dropped while a scan is running and says why", async () => {
+    selectSourceDirectory.mockResolvedValue("first-token");
+    scanSource.mockReturnValue(new Promise(() => undefined));
+    render(<App />);
+
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
+    await screen.findByRole("button", { name: "Cancel scan" });
+    takeDroppedSource.mockResolvedValueOnce("second-token");
+
+    expect(
+      await screen.findByText("A scan is already running.", undefined, { timeout: 3000 })
+    ).toBeVisible();
+    expect(scanSource).toHaveBeenCalledTimes(1);
   });
 });

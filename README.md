@@ -60,9 +60,10 @@ model and the limits of its controls are in [docs/SECURITY.md](docs/SECURITY.md)
   read small, bounded text files, and generated bundles, lockfiles, binaries,
   and assets are never mined for markers or secrets. Language detection covers
   common stacks plus interpreter directives for extensionless scripts.
-- **Evidence-first conclusions.** Every statement is typed as `ObservedFact`,
-  `InferredInsight`, `Hypothesis`, or `Recommendation`, and every capability,
-  finding, and opportunity links to evidence IDs you can inspect.
+- **Evidence-first conclusions.** Every statement is labeled **Found in
+  code**, **Inferred**, **Educated guess** or **Suggestion**, and every
+  feature, finding and product idea links to evidence you can inspect.
+  Confidence is shown as High, Medium or Low.
 - **Software intelligence.** Measured module groups, entry points, languages,
   build files, and API handler declarations; direct dependency declarations
   with scope, manifest path, and line, plus lockfile-resolved versions when a
@@ -73,31 +74,41 @@ model and the limits of its controls are in [docs/SECURITY.md](docs/SECURITY.md)
   missing tests, test/file ratios, and risk-pattern matches. Each finding
   states what was measured, where, why it may matter, its severity, its
   confidence, and a next step.
-- **Prioritized report.** Severity-ranked findings grouped into architecture,
-  dependencies, maintainability, testing, security concerns, and dormancy, with
-  explicit sections for what the scan cannot verify.
-- **Artifact vault.** Scans are stored in a local SQLite database; the vault
-  lists summaries and loads full artifacts only when opened. Schema upgrades
-  are additive and versioned, so an existing vault opens without losing rows.
-- **Opportunity graph.** A hand-built SVG across repository, capability,
-  problem, audience, product, monetization, and resurrection layers.
-- **Resurrection plans.** Assets, gaps, scope, roadmap, validation,
-  assumptions, uncertainty, and evidence IDs for bringing a product back.
+- **Health report, worst first.** A summary with a 0–100 health score (Good,
+  Needs work or At risk), the top issues and a fix-it plan, then sections in
+  the order you should act on them: Security concerns, Testing, Dependencies,
+  Maintainability & technical debt, Architecture & technology, Other notes and
+  All recommendations. Background sections (What the app does, Recent
+  activity, Measurements, Identity, Scan coverage) start collapsed, and
+  "What this report can’t check" is always listed.
+- **Possible leaked credentials up front.** Files with credential markers are
+  listed at the top of Security concerns by location with the `[REDACTED]`
+  marker only, and they cap the health score below Good until they are gone.
+  A partial scan shows a banner saying a limit was reached.
+- **Saved reports.** Scans are stored in a local SQLite database; the Saved
+  reports list shows summaries and loads a full report only when opened.
+  Schema upgrades are additive and versioned, so existing reports are kept.
+- **Product ideas (experimental).** A collapsed section with idea cards, an
+  Idea map linking the project, its features and product ideas, and a plan
+  for each idea with its evidence trail.
 - **Markdown export.** An opened report can be saved as a Markdown file through
   the native save dialog. Rust renders it from the stored artifact; the renderer
   supplies only the artifact ID and receives only the saved file name. Cancelling
   the dialog writes nothing.
-- **Rescan comparison.** Scan the same folder again, from the vault or by
-  dropping it on the window, and the report shows findings added and resolved,
-  dependencies added and removed, and changed project metrics.
-- **Readiness overview.** Each opportunity gets a 0–100 readiness score with
-  its signals, an evidence-linked runbook and a specification prompt to copy.
-- **Local settings.** Default exclusions are pre-filled on the consent screen,
+- **Rescan and compare.** **Rescan** sits on every saved report and in the
+  report header; drop a folder on the window to scan it too. The report then
+  shows findings added and resolved, dependencies added and removed, and
+  changed project metrics. In a new session RE.LIC asks you to choose the
+  folder again, because it never stores folder paths.
+- **Fix-it plan.** Health signals, an evidence-linked list of steps and a
+  Fix-it SPEC prompt to paste into your AI coding tool.
+- **Local settings.** Default skip entries are pre-filled on the New scan
+  screen,
   light, dark or system theme applies everywhere, and reduced motion is honored
   by the whole interface. Both live in the
   existing `preference` table on this device; there is no account or sync.
-- **Demo specimen.** Static, in-memory sample data, always labeled
-  `DEMO SPECIMEN`; it never reads a folder and is never saved as user data.
+- **Sample report.** **View a sample report** opens static, in-memory data,
+  always labeled `SAMPLE DATA`; it never reads a folder and is never saved.
 
 ## Safety guarantees
 
@@ -106,8 +117,8 @@ model and the limits of its controls are in [docs/SECURITY.md](docs/SECURITY.md)
   marker, and a source location only.
 - No absolute source paths in evidence, errors, or the UI.
 - No GitHub, Supabase, Hugging Face, or any remote endpoint at runtime.
-- A Markdown report contains only the redacted artifact already stored in the
-  vault: relative paths, fixed observations, and the redacted credential marker.
+- A Markdown report contains only the redacted report already saved on this
+  PC: relative paths, fixed observations, and the redacted credential marker.
   No file body, absolute path, or secret value is added; the renderer cannot
   choose the destination or supply report content.
 - No vulnerability database is queried and no package is called vulnerable.
@@ -240,23 +251,23 @@ returns only the saved file name.
 - Automated E2E has not been run: GitHub's hosted Windows runners are elevated,
   and WebView2 then refuses the driver session. Pull requests do build the
   installer, install it silently and check that a window opens; the full
-  Scan → Vault → Markdown journey is checked by hand.
+  Scan → Saved reports → Markdown journey is checked by hand.
 - The app is Windows-first; no other platform bundles are configured.
 - The bundle identifier is `com.relic.app`. Tauri warns that the `.app` suffix
   is not recommended for macOS, but changing it would move the local database
   and orphan existing artifacts. It is retained while the app is Windows-only.
-- Artifacts can be deleted from the vault (inline confirmation, database rows
-  only). Deletion removes the record, not the inspected folder, and does not
+- Saved reports can be deleted from the list (inline confirmation, database
+  rows only). Deletion removes the record, not the inspected folder, and does not
   secure-erase database pages; remove the local database file to clear history
   completely.
 - Security controls are application-level, not a certification or a
   penetration test. Detection patterns are heuristic and incomplete; the
   unsigned installer remains the primary supply-chain risk.
 - Markdown is the only export format. The exported file is a snapshot of the
-  stored artifact; it does not re-read the folder and does not include graph
-  data or file contents.
-- Settings are device-wide, not per artifact: default exclusions pre-fill the
-  next consent screen, and reduced motion applies to the whole app. A corrupt
+  saved report; it does not re-read the folder and does not include the Idea
+  map or file contents.
+- Settings are device-wide, not per report: default skip entries pre-fill the
+  next New scan screen, and reduced motion applies to the whole app. A corrupt
   preference row falls back to defaults rather than reporting an error.
 - Scans are bounded by design; very large repositories are reported as
   `partial`, not analyzed exhaustively.

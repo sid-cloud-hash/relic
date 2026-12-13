@@ -51,7 +51,7 @@ describe("ResurrectionPlan", () => {
     for (const heading of ["MVP Scope", "Validation Experiment"]) {
       const section = screen.getByRole("heading", { name: heading }).closest("section");
       expect(section).not.toBeNull();
-      expect(within(section as HTMLElement).getByText("Recommendation")).toBeVisible();
+      expect(within(section as HTMLElement).getByText("Suggestion")).toBeVisible();
     }
   });
 
@@ -62,7 +62,7 @@ describe("ResurrectionPlan", () => {
 
     const header = container.querySelector(".plan-header");
     expect(header).not.toBeNull();
-    expect(within(header as HTMLElement).getByText("Recommendation")).toBeVisible();
+    expect(within(header as HTMLElement).getByText("Suggestion")).toBeVisible();
     expect(within(header as HTMLElement).getByText("Confidence 0.60")).toBeVisible();
   });
 
@@ -113,13 +113,13 @@ describe("ResurrectionPlan", () => {
     const { rerender } = render(
       <ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} onBack={vi.fn()} />
     );
-    expect(screen.queryByText("DEMO SPECIMEN")).not.toBeInTheDocument();
+    expect(screen.queryByText("SAMPLE DATA")).not.toBeInTheDocument();
 
     rerender(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo={false} onBack={vi.fn()} />);
-    expect(screen.queryByText("DEMO SPECIMEN")).not.toBeInTheDocument();
+    expect(screen.queryByText("SAMPLE DATA")).not.toBeInTheDocument();
 
     rerender(<ResurrectionPlan resurrection={resurrectionFixture} evidence={artifactFixture.evidence} demo onBack={vi.fn()} />);
-    expect(screen.getByText("DEMO SPECIMEN")).toBeVisible();
+    expect(screen.getByText("SAMPLE DATA")).toBeVisible();
   });
 
   it("never claims that a repository was analyzed or that code was scanned", () => {

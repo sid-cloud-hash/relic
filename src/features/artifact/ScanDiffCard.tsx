@@ -1,24 +1,49 @@
 import type { JSX } from "react";
-import type { ArtifactDiff } from "@/app/model";
+import type { ArtifactDiff, ArtifactSummaryDto, DiffFinding } from "@/app/model";
+import { PagedList } from "@/components/PagedList";
 import { SeverityBadge } from "@/components/SeverityBadge";
+import { StatusBadge } from "@/components/StatusBadge";
+import { formatDate } from "@/lib/format";
+
+type ScanStatus = ArtifactSummaryDto["status"];
+
+function ScanStatusText({ status }: { status: string }): JSX.Element {
+  return status === "complete" || status === "partial" || status === "empty" ? (
+    <StatusBadge status={status as ScanStatus} />
+  ) : (
+    <span>{status}</span>
+  );
+}
+
+function renderDiffFinding(finding: DiffFinding): JSX.Element {
+  return (
+    <li key={`${finding.ruleId}:${finding.title}`}>
+      <SeverityBadge severity={finding.severity} />
+      <span>{finding.title}</span>
+    </li>
+  );
+}
 
 export function ScanDiffCard({
   diff,
   state
 }: {
   diff: ArtifactDiff | null;
-  state: "idle" | "loading" | "ready";
+  state: "idle" | "loading" | "ready" | "error";
 }): JSX.Element {
   return (
     <section className="diff-card" aria-labelledby="diff-title">
       <header className="diff-head">
         <div>
-          <p className="eyebrow">Rescan &amp; compare</p>
+          <p className="eyebrow">Compared with previous scan</p>
           <h3 id="diff-title">Changes since the previous scan</h3>
         </div>
         {diff ? (
-          <p className="quiet-note">
-            Previous scan {diff.previousScannedAt} · status {diff.statusBefore} → {diff.statusAfter}
+          <p className="quiet-note diff-meta">
+            Previous scan{" "}
+            <time dateTime={diff.previousScannedAt}>{formatDate(diff.previousScannedAt)}</time> ·
+            status <ScanStatusText status={diff.statusBefore} /> →{" "}
+            <ScanStatusText status={diff.statusAfter} />
           </p>
         ) : null}
       </header>
@@ -29,9 +54,15 @@ export function ScanDiffCard({
         </p>
       ) : null}
 
-      {state !== "loading" && !diff ? (
+      {state === "error" ? (
+        <p className="quiet-note" role="status">
+          The comparison couldn’t be loaded.
+        </p>
+      ) : null}
+
+      {state === "ready" && !diff ? (
         <p className="quiet-note">
-          The previous scan is no longer available, so no comparison is shown.
+          The previous scan is no longer saved, so no comparison is shown.
         </p>
       ) : null}
 
@@ -68,14 +99,12 @@ export function ScanDiffCard({
               {diff.findingsAdded.length === 0 ? (
                 <p className="quiet-note">No new findings.</p>
               ) : (
-                <ul className="diff-list">
-                  {diff.findingsAdded.map((finding) => (
-                    <li key={`${finding.ruleId}:${finding.title}`}>
-                      <SeverityBadge severity={finding.severity} />
-                      <span>{finding.title}</span>
-                    </li>
-                  ))}
-                </ul>
+                <PagedList
+                  className="diff-list"
+                  noun="findings"
+                  items={diff.findingsAdded}
+                  renderItem={renderDiffFinding}
+                />
               )}
               {diff.dependenciesAdded.length > 0 ? (
                 <p className="diff-deps">Dependencies: {diff.dependenciesAdded.join(", ")}</p>
@@ -87,14 +116,12 @@ export function ScanDiffCard({
               {diff.findingsResolved.length === 0 ? (
                 <p className="quiet-note">No findings were resolved.</p>
               ) : (
-                <ul className="diff-list">
-                  {diff.findingsResolved.map((finding) => (
-                    <li key={`${finding.ruleId}:${finding.title}`}>
-                      <SeverityBadge severity={finding.severity} />
-                      <span>{finding.title}</span>
-                    </li>
-                  ))}
-                </ul>
+                <PagedList
+                  className="diff-list"
+                  noun="findings"
+                  items={diff.findingsResolved}
+                  renderItem={renderDiffFinding}
+                />
               )}
               {diff.dependenciesRemoved.length > 0 ? (
                 <p className="diff-deps">Removed: {diff.dependenciesRemoved.join(", ")}</p>

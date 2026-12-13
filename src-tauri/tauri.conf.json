@@ -17,6 +17,8 @@
         "title": "RE.LIC",
         "width": 1100,
         "height": 760,
+        "minWidth": 900,
+        "minHeight": 600,
         "resizable": true
       }
     ],
@@ -28,11 +30,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "RE.LIC",
-    "copyright": "© 2026 RE.LIC",
+    "publisher": "Siddharth Dobriyal",
+    "copyright": "© 2026 Siddharth Dobriyal",
     "category": "DeveloperTool",
-    "shortDescription": "Local-first product archaeology",
-    "longDescription": "RE.LIC examines a local project folder read-only and produces evidence-linked reports, an opportunity graph, and resurrection plans. No account, no cloud, no remote AI.",
+    "shortDescription": "Local, read-only code health check",
+    "longDescription": "RE.LIC checks a project folder on your PC, read-only, and reports architecture, dependencies, technical debt, testing gaps, risky code patterns and leaked-credential markers, each linked to its file and line. No account, no cloud, no remote AI.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

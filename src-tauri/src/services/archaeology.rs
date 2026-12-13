@@ -301,6 +301,22 @@ impl ArchaeologyService {
             .get_artifact(&artifact_id)
             .map_err(|_| storage_failure())?
             .ok_or_else(|| AppError::new("NotFound", "The requested artifact was not found."))?;
+        // The token's folder must be the folder this artifact was scanned
+        // from, matched the same way the scan recorded it.
+        let scanned_from = store
+            .source_key_for_artifact(&artifact_id)
+            .map_err(|_| storage_failure())?;
+        let token_source = std::fs::canonicalize(root)
+            .ok()
+            .and_then(|canonical| store.source_key_for_locator(&path_locator(&canonical)).ok())
+            .flatten();
+        if scanned_from.is_none() || scanned_from != token_source {
+            return Err(AppError::new(
+                "PreviewUnavailable",
+                "A preview is not available for this evidence.",
+            ));
+        }
+        drop(store);
         preview::read_preview(root, &artifact, evidence_id)
     }
 

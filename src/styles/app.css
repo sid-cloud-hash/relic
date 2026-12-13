@@ -167,7 +167,7 @@ a:focus-visible,
 .button {
   min-height: 44px;
   padding: 0.65rem 1.1rem;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
@@ -325,7 +325,7 @@ a:focus-visible,
   width: 100%;
   min-height: 44px;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
@@ -575,7 +575,7 @@ a:focus-visible,
 .consent-exclusions textarea {
   width: 100%;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   color: var(--color-text);
@@ -603,7 +603,7 @@ a:focus-visible,
 .chip {
   min-height: 44px;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control-border);
   border-radius: 999px;
   background: transparent;
   color: var(--color-muted);
@@ -853,33 +853,15 @@ a:focus-visible,
   display: inline-flex;
   align-items: center;
   padding: 0.18rem 0.5rem;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  background: var(--color-chip);
+  border: 1px dashed var(--color-control-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
   font-size: 0.72rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
-}
-
-.claim-badge[data-claim="ObservedFact"] {
-  color: var(--color-teal);
-  background: color-mix(in srgb, var(--color-teal) 10%, transparent);
-}
-
-.claim-badge[data-claim="InferredInsight"] {
-  color: var(--color-info);
-  background: color-mix(in srgb, var(--color-info) 10%, transparent);
-}
-
-.claim-badge[data-claim="Hypothesis"] {
-  color: var(--color-warn);
-  background: color-mix(in srgb, var(--color-warn) 10%, transparent);
-}
-
-.claim-badge[data-claim="Recommendation"] {
-  color: var(--color-violet);
-  background: color-mix(in srgb, var(--color-violet) 10%, transparent);
+  cursor: help;
 }
 
 .demo-badge {
@@ -1401,7 +1383,7 @@ a:focus-visible,
 .severity-filter .button {
   min-height: 44px;
   padding: 0.4rem 0.75rem;
-  border-color: var(--color-border);
+  border-color: var(--color-control-border);
   border-radius: 999px;
   font-size: 0.82rem;
 }
@@ -1438,6 +1420,68 @@ a:focus-visible,
   min-height: 44px;
   padding: 0.3rem 0.6rem;
   font-size: 0.78rem;
+}
+
+.section-toggle {
+  min-width: 44px;
+  border-color: var(--color-control-border);
+}
+
+.section-chevron {
+  display: inline-block;
+  font-size: 1rem;
+  line-height: 1;
+  transition: transform 140ms ease;
+}
+
+.section-toggle[aria-expanded="false"] .section-chevron {
+  transform: rotate(-90deg);
+}
+
+.partial-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--color-warn) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-warn) 8%, transparent);
+}
+
+.credential-alert {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--color-danger);
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-surface);
+}
+
+.credential-alert h3 {
+  margin: 0;
+  color: var(--color-danger);
+}
+
+.credential-alert p {
+  margin: 0;
+}
+
+.credential-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.credential-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: baseline;
 }
 
 .report-section-body {
@@ -1540,7 +1584,7 @@ a:focus-visible,
 
 .graph-canvas {
   position: relative;
-  min-width: 1240px;
+  min-width: 900px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background:
@@ -1583,7 +1627,7 @@ a:focus-visible,
   width: 150px;
   min-height: 44px;
   padding: 0.4rem 0.55rem;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
@@ -1616,7 +1660,7 @@ a:focus-visible,
 
 .graph-node-kind {
   color: var(--color-muted);
-  font-size: 0.62rem;
+  font-size: 0.72rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
@@ -1681,6 +1725,8 @@ a:focus-visible,
   .report-sidebar {
     position: sticky;
     top: var(--space-4);
+    max-height: calc(100vh - 2rem);
+    overflow: auto;
   }
 }
 

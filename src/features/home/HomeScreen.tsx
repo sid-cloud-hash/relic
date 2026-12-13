@@ -49,7 +49,12 @@ export function HomeScreen({
   const [sort, setSort] = useState<SortMode>("newest");
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const deleteTriggers = useRef(new Map<string, HTMLButtonElement>());
+  const openButtons = useRef(new Map<string, HTMLButtonElement>());
+  const vaultHeading = useRef<HTMLHeadingElement | null>(null);
   const previousDelete = useRef<string | null>(null);
+  // Set when a delete is confirmed; once that row leaves the list, focus moves
+  // to the row now in its place (or the heading) instead of the lost button.
+  const deletedRow = useRef<{ id: string; index: number } | null>(null);
 
   useEffect(() => {
     if (pendingDeleteId) {
@@ -84,6 +89,17 @@ export function HomeScreen({
     });
   }, [artifacts, deferredQuery, sort]);
 
+  useEffect(() => {
+    const deleted = deletedRow.current;
+    if (!deleted || visible.some((artifact) => artifact.id === deleted.id)) {
+      return;
+    }
+    deletedRow.current = null;
+    const next = visible[Math.min(deleted.index, visible.length - 1)];
+    const target = (next && openButtons.current.get(next.id)) || vaultHeading.current;
+    target?.focus();
+  }, [visible]);
+
   const stats = useMemo(() => {
     if (artifacts.length === 0) {
       return null;
@@ -104,35 +120,37 @@ export function HomeScreen({
   return (
     <div className="home">
       <section className="home-intro" aria-labelledby="home-title">
-        <p className="eyebrow">Local artifact vault</p>
-        <h1 id="home-title">Recover the product inside old code.</h1>
+        <p className="eyebrow">Local code health check</p>
+        <h1 id="home-title">Check the health of an app you built fast.</h1>
         <p className="home-lede">
-          Examine a folder on this device. Evidence, conclusions, and artifacts stay local.
+          RE.LIC reads a project folder on this PC and reports leaked keys, risky code, missing
+          tests, dependencies and technical debt. It never runs or uploads your code.
         </p>
         <div className="home-actions">
           <button type="button" className="button button-primary" onClick={onExcavate}>
-            Excavate a folder
+            Scan a folder
           </button>
           <button type="button" className="button" onClick={onOpenDemo}>
-            Open demo specimen
+            View a sample report
           </button>
         </div>
         <p className="home-demo-note">
-          The demo specimen is structured sample data and never reads a folder.
+          The sample report uses built-in example data and never reads a folder.
         </p>
         <p className="drop-hint">
-          Drag a folder anywhere on this window to scan it. The path stays inside the app
-          process; only an opaque token reaches the interface.
+          Or drag one folder anywhere onto this window to scan it.
         </p>
       </section>
 
       <section className="vault" aria-labelledby="vault-title" aria-busy={loading}>
         <div className="vault-head">
-          <h2 id="vault-title">Local artifacts</h2>
+          <h2 id="vault-title" ref={vaultHeading} tabIndex={-1}>
+            Saved reports
+          </h2>
           {stats ? (
             <dl className="vault-stats">
               <div>
-                <dt>Artifacts</dt>
+                <dt>Reports</dt>
                 <dd>{formatCount(stats.total)}</dd>
               </div>
               <div>
@@ -159,8 +177,8 @@ export function HomeScreen({
         ) : null}
 
         {loading ? (
-          <p className="quiet-note" role="status" aria-label="Loading artifacts">
-            {noArtifacts ? "Loading artifacts…" : "Refreshing artifacts…"}
+          <p className="quiet-note" role="status" aria-label="Loading saved reports">
+            {noArtifacts ? "Loading saved reports…" : "Refreshing saved reports…"}
           </p>
         ) : null}
 
@@ -177,19 +195,19 @@ export function HomeScreen({
         {!noArtifacts ? (
           <div className="vault-toolbar">
             <label className="vault-field">
-              <span>Search artifacts</span>
+              <span>Search reports</span>
               <input
                 type="search"
                 value={query}
-                placeholder="Filter by source name"
+                placeholder="Filter by project name"
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
             <label className="vault-field">
-              <span>Sort artifacts</span>
+              <span>Sort reports</span>
               <select value={sort} onChange={(event) => setSort(event.target.value as SortMode)}>
                 <option value="newest">Newest first</option>
-                <option value="name">Source name</option>
+                <option value="name">Project name</option>
                 <option value="status">Status</option>
               </select>
             </label>
@@ -198,11 +216,18 @@ export function HomeScreen({
 
         {visible.length > 0 ? (
           <ul className="vault-list">
-            {visible.map((artifact) => (
+            {visible.map((artifact, index) => (
               <li key={artifact.id} className="vault-row">
                 <button
                   type="button"
                   className="vault-item"
+                  ref={(node) => {
+                    if (node) {
+                      openButtons.current.set(artifact.id, node);
+                    } else {
+                      openButtons.current.delete(artifact.id);
+                    }
+                  }}
                   onClick={() => onOpenArtifact(artifact)}
                 >
                   <span className="vault-name">{artifact.sourceName}</span>
@@ -230,21 +255,22 @@ export function HomeScreen({
                     aria-describedby={`delete-desc-${artifact.id}`}
                   >
                     <p id={`delete-title-${artifact.id}`} className="vault-delete-title">
-                      Delete this artifact?
+                      Delete this report?
                     </p>
                     <p id={`delete-desc-${artifact.id}`} className="quiet-note">
-                      This removes the saved scan from this device. The scanned folder is not touched.
+                      This removes the saved report from this PC. The scanned folder is not touched.
                     </p>
                     <span className="vault-delete-actions">
                       <button
                         type="button"
                         className="button button-danger"
                         onClick={() => {
+                          deletedRow.current = { id: artifact.id, index };
                           setPendingDeleteId(null);
                           onDeleteArtifact(artifact);
                         }}
                       >
-                        Delete artifact
+                        Delete report
                       </button>
                       <button
                         type="button"
@@ -258,14 +284,14 @@ export function HomeScreen({
                   </div>
                 ) : (
                   <span className="vault-actions">
-                    {artifact.hasPreviousScan ? (
+                    {onRescanArtifact ? (
                       <button
                         type="button"
                         className="button button-quiet"
-                        aria-label={`Rescan and compare ${artifact.sourceName}`}
-                        onClick={() => onRescanArtifact?.(artifact)}
+                        aria-label={`Rescan ${artifact.sourceName}`}
+                        onClick={() => onRescanArtifact(artifact)}
                       >
-                        Rescan &amp; compare
+                        Rescan
                       </button>
                     ) : null}
                     <button
@@ -292,16 +318,16 @@ export function HomeScreen({
 
         {!loading && noArtifacts && !error ? (
           <div className="vault-empty">
-            <p className="quiet-note">No specimens yet. Excavate a folder to begin.</p>
+            <p className="quiet-note">No reports yet. Scan a folder to get your first one.</p>
             <button type="button" className="button" onClick={onExcavate}>
-              Scan your first folder
+              Scan a folder
             </button>
           </div>
         ) : null}
 
         {!loading && !noArtifacts && visible.length === 0 ? (
           <p className="quiet-note">
-            No artifacts match “{deferredQuery.trim()}”.
+            No reports match “{deferredQuery.trim()}”.
           </p>
         ) : null}
       </section>

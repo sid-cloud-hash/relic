@@ -390,6 +390,7 @@ pub fn discover_with_options(
     let excluded_directories = Cell::new(0usize);
     let non_utf8_directories = Cell::new(0usize);
     let unreadable_directories = Cell::new(0usize);
+    let filtered_entries = Cell::new(0usize);
 
     emit_progress(
         &mut progress,
@@ -398,11 +399,26 @@ pub fn discover_with_options(
         started.elapsed(),
     );
 
+    // No walkdir sort: it reads a whole directory into memory before yielding,
+    // so the budgets below could not stop inside one huge directory. Results
+    // are sorted after the walk. shortcut: when a limit truncates the walk,
+    // which files made it in follows the OS listing order; sort per directory
+    // in bounded batches if partial scans must be reproducible across machines.
     let walker = WalkDir::new(&canonical_root)
         .follow_links(false)
-        .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| {
+            // Pruned entries never reach the loop below, so the budgets are
+            // applied here as well.
+            filtered_entries.set(filtered_entries.get() + 1);
+            if entry.depth() > 0
+                && (filtered_entries.get() > limits.max_entries
+                    || started.elapsed() >= limits.max_elapsed
+                    || cancelled.is_some_and(ScanCancellation::is_cancelled))
+            {
+                forced_partial.set(true);
+                return false;
+            }
             if entry.depth() > limits.max_depth {
                 depth_exceeded.set(true);
                 return false;
@@ -559,6 +575,9 @@ pub fn discover_with_options(
         }
     }
 
+    if cancelled.is_some_and(ScanCancellation::is_cancelled) {
+        return Err(ScanError::Cancelled);
+    }
     if depth_exceeded.get() {
         partial = true;
     }
@@ -801,6 +820,25 @@ mod tests {
         let result = discover(&root, limits).unwrap();
         assert!(result.partial);
         assert!(result.files.is_empty());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn pruned_entries_count_against_the_entry_budget() {
+        let root = temp_root("pruned-entries");
+        for name in ["node_modules", "target", "dist", "build", ".next", ".nuxt"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(root.join("main.ts"), "export const a = 1;\n").unwrap();
+        let limits = ScanLimits {
+            max_entries: 4,
+            ..ScanLimits::for_test()
+        };
+
+        let result = discover(&root, limits).unwrap();
+        assert!(result.partial);
+        assert!(result.stats.entries_seen <= 4);
 
         fs::remove_dir_all(&root).ok();
     }

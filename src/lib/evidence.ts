@@ -17,3 +17,11 @@ export function evidenceLocation(item: EvidenceDto): string {
 export function evidenceSummary(item: EvidenceDto): string {
   return `${evidenceLocation(item)} — ${item.observation}`;
 }
+
+// Mirrors the backend's credential categories (persistence/sqlite.rs).
+const CREDENTIAL_CATEGORIES = new Set(["secret", "secrets", "credential", "credentials"]);
+
+/** Evidence for a possible leaked credential. Its observation is already a redacted marker. */
+export function isCredentialEvidence(item: EvidenceDto): boolean {
+  return CREDENTIAL_CATEGORIES.has(item.category.toLowerCase());
+}

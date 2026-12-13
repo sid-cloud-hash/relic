@@ -21,7 +21,7 @@ describe("AppShell", () => {
   it("identifies the product and its local-only posture", () => {
     renderShell();
     expect(screen.getByText("RE.LIC")).toBeInTheDocument();
-    expect(screen.getByText(/local-first archaeology/i)).toBeInTheDocument();
+    expect(screen.getByText(/offline · read-only/i)).toBeInTheDocument();
   });
 
   it("provides a skip link, landmarks, brand home, and current breadcrumb", () => {

@@ -27,11 +27,13 @@ use crate::services::archaeology::ArchaeologyService;
 
 const STARTUP_LOG: &str = "relic-startup.log";
 
-fn startup_log_path<R: tauri::Runtime>(app: &tauri::App<R>) -> PathBuf {
+/// Only the app data folder is used: there is no temp-folder fallback, so a
+/// failure to resolve it means no log line is written.
+fn startup_log_path<R: tauri::Runtime>(app: &tauri::App<R>) -> Option<PathBuf> {
     app.path()
         .app_data_dir()
+        .ok()
         .map(|directory| directory.join(STARTUP_LOG))
-        .unwrap_or_else(|_| std::env::temp_dir().join(STARTUP_LOG))
 }
 
 /// Records a path-free startup failure and shows a native dialog. The renderer
@@ -42,20 +44,21 @@ fn startup_failure<R: tauri::Runtime>(
     code: &'static str,
     message: &'static str,
 ) -> Box<dyn std::error::Error> {
-    let path = startup_log_path(app);
-    if let Some(directory) = path.parent() {
-        let _ = std::fs::create_dir_all(directory);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(
-            file,
-            "{} startup failure: {code}",
-            chrono::Utc::now().to_rfc3339()
-        );
+    if let Some(path) = startup_log_path(app) {
+        if let Some(directory) = path.parent() {
+            let _ = std::fs::create_dir_all(directory);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(
+                file,
+                "{} startup failure: {code}",
+                chrono::Utc::now().to_rfc3339()
+            );
+        }
     }
     #[cfg(windows)]
     {

@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useState, type JSX } from "react";
+import { useDeferredValue, useEffect, useMemo, useState, type JSX, type ReactNode } from "react";
 import type {
   ArtifactDiff,
   ArtifactDto,
@@ -12,8 +12,12 @@ import type {
 import { ClaimBadge } from "@/components/ClaimBadge";
 import { DemoBadge } from "@/components/DemoBadge";
 import { EvidenceList } from "@/components/EvidenceList";
+import { PagedList } from "@/components/PagedList";
 import { SeverityBadge } from "@/components/SeverityBadge";
-import { buildEvidenceIndex } from "@/lib/evidence";
+import { StatusBadge } from "@/components/StatusBadge";
+import { OpportunityGraph } from "@/features/graph/OpportunityGraph";
+import { buildEvidenceIndex, evidenceLocation, isCredentialEvidence } from "@/lib/evidence";
+import { formatDate } from "@/lib/format";
 import { buildAgentPrompt, buildExecutiveBrief } from "@/lib/resurrection";
 import { DependencyInventory } from "./DependencyInventory";
 import { FindingCard, FindingSection } from "./FindingCard";
@@ -24,18 +28,26 @@ import {
   classifyFindings,
   filterFindings,
   prioritizedRecommendations,
-  severityCounts
+  severityCounts,
+  type ReportSectionId
 } from "./reportModel";
 
 const SEVERITY_FILTERS: ReadonlyArray<{ value: Severity | "all"; label: string }> = [
   { value: "all", label: "All" },
-  { value: "high", label: "High" },
-  { value: "medium", label: "Medium" },
-  { value: "low", label: "Low" },
+  { value: "high", label: "High impact" },
+  { value: "medium", label: "Medium impact" },
+  { value: "low", label: "Low impact" },
   { value: "info", label: "Info" }
 ];
 
 const SEVERITY_ORDER: Severity[] = ["high", "medium", "low", "info"];
+
+const SEVERITY_SUMMARY: Record<Severity, string> = {
+  high: "high impact",
+  medium: "medium impact",
+  low: "low impact",
+  info: "info"
+};
 
 function CapabilityCard({
   capability,
@@ -78,7 +90,7 @@ function OpportunityCard({
         className="button button-primary"
         onClick={() => onSelectOpportunity(opportunity.id)}
       >
-        Open resurrection
+        View plan
       </button>
     </article>
   );
@@ -148,25 +160,36 @@ export function ArtifactReport({
   exportState,
   diff = null,
   diffState = "ready",
+  sourceToken,
   onExport,
+  onRescan,
   onSelectOpportunity
 }: {
   artifact: ArtifactDto;
   exportState: ExportState;
   diff?: ArtifactDiff | null;
-  diffState?: "idle" | "loading" | "ready";
+  diffState?: "idle" | "loading" | "ready" | "error";
+  sourceToken?: string;
   onExport: () => void;
+  onRescan?: () => void;
   onSelectOpportunity: (opportunityId: string) => void;
 }): JSX.Element {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [severity, setSeverity] = useState<Severity | "all">("all");
   const [openSections, setOpenSections] = useState<ReadonlySet<string>>(
-    () => new Set(REPORT_SECTIONS.map((section) => section.id))
+    () =>
+      new Set(
+        REPORT_SECTIONS.filter((section) => !section.collapsed).map((section) => section.id)
+      )
   );
   const [activeSection, setActiveSection] = useState<string>(REPORT_SECTIONS[0].id);
 
   const evidenceById = useMemo(() => buildEvidenceIndex(artifact.evidence), [artifact.evidence]);
+  const credentialEvidence = useMemo(
+    () => artifact.evidence.filter(isCredentialEvidence),
+    [artifact.evidence]
+  );
   const brief = useMemo(
     () => buildExecutiveBrief(artifact, evidenceById),
     [artifact, evidenceById]
@@ -179,10 +202,6 @@ export function ArtifactReport({
   const groups = useMemo(() => classifyFindings(filtered), [filtered]);
   const counts = useMemo(() => severityCounts(filtered), [filtered]);
   const recommendations = useMemo(() => prioritizedRecommendations(filtered), [filtered]);
-  const topRecommendations = useMemo(
-    () => prioritizedRecommendations(artifact.findings).slice(0, 3),
-    [artifact.findings]
-  );
 
   const copySpec = () => {
     const text = buildAgentPrompt(artifact, brief, evidenceById);
@@ -269,19 +288,298 @@ export function ArtifactReport({
   );
 
   const sectionKey = `${severity}:${deferredQuery}`;
+  const scannedLabel = artifact.demo ? "Generated" : "Scanned";
+
+  const sections: Record<ReportSectionId, { body: ReactNode; note?: string }> = {
+    "report-security": {
+      note: "Pattern matches on source text, not confirmed vulnerabilities. Reachability, input trust and runtime configuration are not checked.",
+      body: (
+        <>
+          {credentialEvidence.length > 0 ? (
+            <div className="credential-alert" role="note" aria-labelledby="credential-alert-title">
+              <h3 id="credential-alert-title">Possible leaked credentials</h3>
+              <p>
+                These files look like they contain keys, tokens or passwords. Only a redacted
+                marker was saved, never the value. Check each one, rotate any real credential, and
+                remove it from the code and its Git history.
+              </p>
+              <PagedList
+                className="credential-list"
+                noun="locations"
+                items={credentialEvidence}
+                renderItem={(item) => (
+                  <li key={item.id}>
+                    <code className="evidence-path">{evidenceLocation(item)}</code>
+                    <span className="redacted-marker">[REDACTED]</span>
+                  </li>
+                )}
+              />
+            </div>
+          ) : null}
+          <FindingSection
+            key={sectionKey}
+            title="Security concerns"
+            findings={groups.security}
+            evidenceById={evidenceById}
+            emptyNote={sectionEmptyNote("No risky source patterns were matched.")}
+          />
+        </>
+      )
+    },
+    "report-testing": {
+      note: "Test files and declared tooling are counted. The scan does not run tests or measure coverage.",
+      body: (
+        <FindingSection
+          key={sectionKey}
+          title="Testing"
+          findings={groups.testing}
+          evidenceById={evidenceById}
+          emptyNote={sectionEmptyNote("No testing concerns were found in this scan.")}
+        />
+      )
+    },
+    "report-dependencies": {
+      body: (
+        <>
+          <DependencyInventory dependencies={artifact.dependencies} />
+          {groups.dependencyNotes.length > 0 ? (
+            <div className="claim-grid">
+              {groups.dependencyNotes.map((finding) => (
+                <FindingCard key={finding.id} finding={finding} evidenceById={evidenceById} />
+              ))}
+            </div>
+          ) : null}
+        </>
+      )
+    },
+    "report-debt": {
+      body: (
+        <FindingSection
+          key={sectionKey}
+          title="Maintainability & technical debt"
+          findings={groups.debt}
+          evidenceById={evidenceById}
+          emptyNote={sectionEmptyNote("No maintainability concerns were found in this scan.")}
+        />
+      )
+    },
+    "report-architecture": {
+      body: (
+        <FindingSection
+          key={sectionKey}
+          title="Architecture & technology"
+          findings={groups.architecture}
+          evidenceById={evidenceById}
+          emptyNote={sectionEmptyNote("No architecture notes were produced for this scan.")}
+        />
+      )
+    },
+    "report-signals": {
+      body: (
+        <FindingSection
+          key={sectionKey}
+          title="Other notes"
+          findings={groups.signals}
+          evidenceById={evidenceById}
+          emptyNote={sectionEmptyNote("Nothing else to note.")}
+        />
+      )
+    },
+    "report-recommendations": {
+      body:
+        recommendations.length === 0 ? (
+          <p className="quiet-note">
+            {filtering
+              ? "No recommendations match the current filter."
+              : "No recommendations were produced for this scan."}
+          </p>
+        ) : (
+          <PagedList
+            key={sectionKey}
+            ordered
+            className="recommendation-list"
+            noun="recommendations"
+            items={recommendations}
+            renderItem={(finding) => (
+              <li key={finding.id}>
+                <div className="recommendation-heading">
+                  <SeverityBadge severity={finding.severity} />
+                  <span>{finding.title}</span>
+                </div>
+                <p>{finding.recommendation}</p>
+              </li>
+            )}
+          />
+        )
+    },
+    "report-capabilities": {
+      body:
+        artifact.capabilities.length === 0 ? (
+          <p className="quiet-note">No features were identified.</p>
+        ) : (
+          <div className="claim-grid">
+            {artifact.capabilities.map((capability) => (
+              <CapabilityCard
+                key={capability.id}
+                capability={capability}
+                evidenceById={evidenceById}
+              />
+            ))}
+          </div>
+        )
+    },
+    "report-dormancy": {
+      body: (
+        <FindingSection
+          key={sectionKey}
+          title="Recent activity"
+          findings={groups.dormancy}
+          evidenceById={evidenceById}
+          emptyNote={sectionEmptyNote("No activity information was found.")}
+        />
+      )
+    },
+    "report-profile": {
+      body: artifact.profile ? (
+        <ProfileGrid profile={artifact.profile} />
+      ) : (
+        <p className="quiet-note">
+          No code or configuration files were measured, so no measurements are shown.
+        </p>
+      )
+    },
+    "report-identity": {
+      body: (
+        <>
+          <dl className="identity-grid">
+            <div>
+              <dt>Project</dt>
+              <dd>{artifact.sourceName}</dd>
+            </div>
+            <div>
+              <dt>{scannedLabel}</dt>
+              <dd>
+                <time dateTime={artifact.scannedAt}>{formatDate(artifact.scannedAt)}</time>
+              </dd>
+            </div>
+            <div>
+              <dt>Status</dt>
+              <dd>
+                <StatusBadge status={artifact.status} />
+              </dd>
+            </div>
+          </dl>
+          {artifact.demo ? (
+            <p className="demo-line">
+              <DemoBadge />
+              <span>Built-in example data. No folder was scanned.</span>
+            </p>
+          ) : null}
+        </>
+      )
+    },
+    "report-anatomy": {
+      body: (
+        <>
+          {artifact.status === "empty" ? (
+            <p className="quiet-note">No files were found in the selected folder.</p>
+          ) : null}
+          {artifact.status === "partial" ? (
+            <p className="quiet-note">
+              Some files were skipped: a scan limit was reached, or a file couldn’t be read.
+            </p>
+          ) : null}
+          <ul className="anatomy-counts">
+            <li>{countLabel(artifact.evidence.length, "evidence item", "evidence items")}</li>
+            <li>{countLabel(artifact.capabilities.length, "feature found", "features found")}</li>
+            <li>{countLabel(artifact.opportunities.length, "product idea", "product ideas")}</li>
+          </ul>
+          <h3>Evidence by category</h3>
+          <ul className="category-counts">
+            {categories.map(([category, count]) => (
+              <li key={category}>
+                {category}: {count}
+              </li>
+            ))}
+          </ul>
+        </>
+      )
+    },
+    "report-limits": {
+      body: (
+        <ul className="limits-list">
+          <li>Your code is never run, so runtime behaviour is not verified.</li>
+          <li>Tests are not run, and coverage is not measured.</li>
+          <li>
+            No vulnerability database is queried. A dependency is never called vulnerable because
+            it is old or loosely pinned.
+          </li>
+          <li>
+            Possible credentials are redacted before saving and are never checked with a provider.
+          </li>
+          <li>Pattern matches point to code worth reviewing, not confirmed exploits.</li>
+          <li>No code leaves this PC, and no external service is contacted.</li>
+        </ul>
+      )
+    },
+    "report-opportunities": {
+      note: "Guesses about what this code could become. They are not part of the health check.",
+      body: openSections.has("report-opportunities") ? (
+        <>
+          {artifact.opportunities.length === 0 ? (
+            <p className="quiet-note">No product ideas were suggested for this project.</p>
+          ) : (
+            <div className="claim-grid">
+              {artifact.opportunities.map((opportunity) => (
+                <OpportunityCard
+                  key={opportunity.id}
+                  opportunity={opportunity}
+                  evidenceById={evidenceById}
+                  onSelectOpportunity={onSelectOpportunity}
+                />
+              ))}
+            </div>
+          )}
+          <section className="graph-section" aria-labelledby="opportunity-graph-title">
+            <div className="graph-heading">
+              <h3 id="opportunity-graph-title">Idea map</h3>
+              {artifact.demo ? <DemoBadge /> : null}
+            </div>
+            <OpportunityGraph
+              graph={artifact.graph}
+              evidence={artifact.evidence}
+              findings={artifact.findings}
+              opportunities={artifact.opportunities}
+              artifactId={artifact.id}
+              sourceToken={sourceToken}
+              onSelectOpportunity={onSelectOpportunity}
+            />
+          </section>
+        </>
+      ) : null
+    }
+  };
 
   return (
     <div className="report-layout">
       <div className="report-main">
         <header className="report-header">
           <div className="report-header-copy">
-            <p className="eyebrow">Artifact report</p>
-            <h1>Evidence from {artifact.sourceName}</h1>
-            <p className="quiet-note">
-              Every conclusion carries a claim type and a link back to its evidence.
-            </p>
+            <p className="eyebrow">Health report</p>
+            <h1>{artifact.sourceName}: health report</h1>
+            <p className="quiet-note">Each finding links to the file and line it came from.</p>
           </div>
           <div className="report-header-actions">
+            {onRescan ? (
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={onRescan}
+                aria-label={`Rescan ${artifact.sourceName}`}
+              >
+                Rescan
+              </button>
+            ) : null}
             <button
               type="button"
               className="button"
@@ -292,6 +590,16 @@ export function ArtifactReport({
             </button>
           </div>
         </header>
+
+        {artifact.status === "partial" ? (
+          <p className="partial-banner">
+            <StatusBadge status="partial" />
+            <span>
+              Partial scan: a limit was reached (5,000 files or 64 MiB), so some files were
+              skipped. Add large folders to Skip and rescan.
+            </span>
+          </p>
+        ) : null}
 
         {exportState.kind === "saved" ? (
           <p className="export-status" role="status" aria-live="polite">
@@ -317,31 +625,17 @@ export function ArtifactReport({
           <div className="summary-lead">
             <p className="summary-count">{countLabel(filtered.length, "finding", "findings")}</p>
             <p className="summary-meta">
-              Evidence {artifact.evidence.length} · Capabilities {artifact.capabilities.length} ·
-              Opportunities {artifact.opportunities.length}
+              Evidence {artifact.evidence.length} · Dependencies {artifact.dependencies.length}
             </p>
           </div>
           {filtered.length > 0 ? (
             <ul className="summary-severity" aria-label="Findings by impact">
               {SEVERITY_ORDER.filter((level) => counts[level] > 0).map((level) => (
                 <li key={level}>
-                  {counts[level]} {level}
+                  {counts[level]} {SEVERITY_SUMMARY[level]}
                 </li>
               ))}
             </ul>
-          ) : null}
-          {topRecommendations.length > 0 ? (
-            <div className="summary-next">
-              <h2>Top recommendations</h2>
-              <ol>
-                {topRecommendations.map((finding) => (
-                  <li key={finding.id}>
-                    <span className="summary-next-title">{finding.title}</span>
-                    <p className="summary-next-action">{finding.recommendation}</p>
-                  </li>
-                ))}
-              </ol>
-            </div>
           ) : null}
         </section>
 
@@ -355,7 +649,7 @@ export function ArtifactReport({
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
-          <div className="severity-filter" role="group" aria-label="Severity filter">
+          <div className="severity-filter" role="group" aria-label="Impact filter">
             {SEVERITY_FILTERS.map((option) => (
               <button
                 key={option.value}
@@ -377,297 +671,21 @@ export function ArtifactReport({
           <p className="quiet-note report-no-match">No findings match the current filter.</p>
         ) : null}
 
-        <ReportSection
-          id="report-identity"
-          title="Identity"
-          open={openSections.has("report-identity")}
-          onToggle={() => toggleSection("report-identity")}
-        >
-          <dl className="identity-grid">
-            <div>
-              <dt>Source</dt>
-              <dd>{artifact.sourceName}</dd>
-            </div>
-            <div>
-              <dt>{artifact.demo ? "Generated" : "Scanned"}</dt>
-              <dd>{artifact.scannedAt}</dd>
-            </div>
-            <div>
-              <dt>Status</dt>
-              <dd>{artifact.status}</dd>
-            </div>
-          </dl>
-          {artifact.demo ? (
-            <p className="demo-line">
-              <DemoBadge />
-              <span>Structured demonstration data. No folder was scanned.</span>
-            </p>
-          ) : null}
-        </ReportSection>
-
-        <ReportSection
-          id="report-anatomy"
-          title="Anatomy"
-          open={openSections.has("report-anatomy")}
-          onToggle={() => toggleSection("report-anatomy")}
-        >
-          {artifact.status === "empty" ? (
-            <p className="quiet-note">No files were found in the selected folder.</p>
-          ) : null}
-          {artifact.status === "partial" ? (
-            <p className="quiet-note">
-              Some entries or evidence were skipped: a scan limit was reached, or an entry could
-              not be read. This report may be incomplete.
-            </p>
-          ) : null}
-          <ul className="anatomy-counts">
-            <li>
-              {artifact.evidence.length}{" "}
-              {artifact.evidence.length === 1 ? "evidence item" : "evidence items"}
-            </li>
-            <li>
-              {artifact.capabilities.length} recovered{" "}
-              {artifact.capabilities.length === 1 ? "capability" : "capabilities"}
-            </li>
-            <li>
-              {artifact.opportunities.length}{" "}
-              {artifact.opportunities.length === 1 ? "opportunity" : "opportunities"}
-            </li>
-          </ul>
-          <h3>Evidence categories</h3>
-          <ul className="category-counts">
-            {categories.map(([category, count]) => (
-              <li key={category}>
-                {category}: {count}
-              </li>
-            ))}
-          </ul>
-        </ReportSection>
-
-        <ReportSection
-          id="report-profile"
-          title="Project Measurements"
-          open={openSections.has("report-profile")}
-          onToggle={() => toggleSection("report-profile")}
-        >
-          {artifact.profile ? (
-            <ProfileGrid profile={artifact.profile} />
-          ) : (
-            <p className="quiet-note">
-              No code or configuration files were measured, so no project profile is shown.
-            </p>
-          )}
-        </ReportSection>
-
-        <ReportSection
-          id="report-architecture"
-          title="Architecture & Technology"
-          open={openSections.has("report-architecture")}
-          onToggle={() => toggleSection("report-architecture")}
-        >
-          <FindingSection
-            key={sectionKey}
-            title="Architecture & Technology"
-            findings={groups.architecture}
-            evidenceById={evidenceById}
-            emptyNote={sectionEmptyNote(
-              "No architecture observations were produced for this scan."
-            )}
-          />
-        </ReportSection>
-
-        <ReportSection
-          id="report-dependencies"
-          title="Dependency Inventory"
-          open={openSections.has("report-dependencies")}
-          onToggle={() => toggleSection("report-dependencies")}
-        >
-          <DependencyInventory dependencies={artifact.dependencies} />
-          {groups.dependencyNotes.length > 0 ? (
-            <div className="claim-grid">
-              {groups.dependencyNotes.map((finding) => (
-                <FindingCard key={finding.id} finding={finding} evidenceById={evidenceById} />
-              ))}
-            </div>
-          ) : null}
-        </ReportSection>
-
-        <ReportSection
-          id="report-debt"
-          title="Maintainability & Technical Debt"
-          open={openSections.has("report-debt")}
-          onToggle={() => toggleSection("report-debt")}
-        >
-          <FindingSection
-            key={sectionKey}
-            title="Maintainability & Technical Debt"
-            findings={groups.debt}
-            evidenceById={evidenceById}
-            emptyNote={sectionEmptyNote(
-              "No maintainability concerns were measured in this scan."
-            )}
-          />
-        </ReportSection>
-
-        <ReportSection
-          id="report-testing"
-          title="Testing Maturity"
-          open={openSections.has("report-testing")}
-          onToggle={() => toggleSection("report-testing")}
-          note="Test files and declared tooling are counted. The scan does not run tests or measure coverage."
-        >
-          <FindingSection
-            key={sectionKey}
-            title="Testing Maturity"
-            findings={groups.testing}
-            evidenceById={evidenceById}
-            emptyNote={sectionEmptyNote("No testing concerns were measured in this scan.")}
-          />
-        </ReportSection>
-
-        <ReportSection
-          id="report-security"
-          title="Potential Security Concerns"
-          open={openSections.has("report-security")}
-          onToggle={() => toggleSection("report-security")}
-          note="These are pattern matches on source text, not confirmed vulnerabilities. Reachability, input trust, and runtime configuration are not evaluated."
-        >
-          <FindingSection
-            key={sectionKey}
-            title="Potential Security Concerns"
-            findings={groups.security}
-            evidenceById={evidenceById}
-            emptyNote={sectionEmptyNote("No risky source patterns were matched.")}
-          />
-        </ReportSection>
-
-        <ReportSection
-          id="report-capabilities"
-          title="Recovered Capabilities"
-          open={openSections.has("report-capabilities")}
-          onToggle={() => toggleSection("report-capabilities")}
-        >
-          {artifact.capabilities.length === 0 ? (
-            <p className="quiet-note">No reusable capabilities were recovered.</p>
-          ) : (
-            <div className="claim-grid">
-              {artifact.capabilities.map((capability) => (
-                <CapabilityCard
-                  key={capability.id}
-                  capability={capability}
-                  evidenceById={evidenceById}
-                />
-              ))}
-            </div>
-          )}
-        </ReportSection>
-
-        <ReportSection
-          id="report-dormancy"
-          title="Dormancy"
-          open={openSections.has("report-dormancy")}
-          onToggle={() => toggleSection("report-dormancy")}
-        >
-          <FindingSection
-            key={sectionKey}
-            title="Dormancy"
-            findings={groups.dormancy}
-            evidenceById={evidenceById}
-            emptyNote={sectionEmptyNote("No dormancy signals recovered.")}
-          />
-        </ReportSection>
-
-        <ReportSection
-          id="report-signals"
-          title="Signals"
-          open={openSections.has("report-signals")}
-          onToggle={() => toggleSection("report-signals")}
-        >
-          <FindingSection
-            key={sectionKey}
-            title="Signals"
-            findings={groups.signals}
-            evidenceById={evidenceById}
-            emptyNote={sectionEmptyNote("No additional signals were recovered.")}
-          />
-        </ReportSection>
-
-        <ReportSection
-          id="report-recommendations"
-          title="Prioritized Recommendations"
-          open={openSections.has("report-recommendations")}
-          onToggle={() => toggleSection("report-recommendations")}
-        >
-          {recommendations.length === 0 ? (
-            <p className="quiet-note">
-              {filtering
-                ? "No recommendations match the current filter."
-                : "No recommendations were produced for this scan."}
-            </p>
-          ) : (
-            <ol className="recommendation-list">
-              {recommendations.map((finding) => (
-                <li key={finding.id}>
-                  <div className="recommendation-heading">
-                    <SeverityBadge severity={finding.severity} />
-                    <span>{finding.title}</span>
-                  </div>
-                  <p>{finding.recommendation}</p>
-                </li>
-              ))}
-            </ol>
-          )}
-        </ReportSection>
-
-        <ReportSection
-          id="report-limits"
-          title="What this report cannot verify"
-          open={openSections.has("report-limits")}
-          onToggle={() => toggleSection("report-limits")}
-        >
-          <ul className="limits-list">
-            <li>The scan does not execute inspected code, so runtime behaviour is not verified.</li>
-            <li>Tests are not run, and coverage is not measured.</li>
-            <li>
-              No vulnerability database is queried. A dependency is never called vulnerable
-              because it is old or loosely pinned.
-            </li>
-            <li>
-              Secret values are redacted before storage and are never validated against a
-              provider.
-            </li>
-            <li>
-              Pattern matches report source text that deserves review, not confirmed exploit
-              paths.
-            </li>
-            <li>No source code leaves this machine, and no external service is contacted.</li>
-          </ul>
-        </ReportSection>
-
-        <ReportSection
-          id="report-opportunities"
-          title="Opportunities"
-          open={openSections.has("report-opportunities")}
-          onToggle={() => toggleSection("report-opportunities")}
-        >
-          {artifact.opportunities.length === 0 ? (
-            <p className="quiet-note">No opportunities were projected from this artifact.</p>
-          ) : (
-            <div className="claim-grid">
-              {artifact.opportunities.map((opportunity) => (
-                <OpportunityCard
-                  key={opportunity.id}
-                  opportunity={opportunity}
-                  evidenceById={evidenceById}
-                  onSelectOpportunity={onSelectOpportunity}
-                />
-              ))}
-            </div>
-          )}
-        </ReportSection>
+        {REPORT_SECTIONS.map((section) => (
+          <ReportSection
+            key={section.id}
+            id={section.id}
+            title={section.title}
+            open={openSections.has(section.id)}
+            onToggle={() => toggleSection(section.id)}
+            note={sections[section.id].note}
+          >
+            {sections[section.id].body}
+          </ReportSection>
+        ))}
       </div>
 
-      <aside className="report-sidebar" aria-label="Artifact summary">
+      <aside className="report-sidebar" aria-label="Report outline">
         <nav className="section-nav" aria-label="Report sections">
           <p className="sidebar-label">Sections</p>
           <ul>
@@ -688,36 +706,36 @@ export function ArtifactReport({
           </ul>
         </nav>
         {artifact.demo ? <DemoBadge /> : null}
-        <p className="sidebar-label">Specimen</p>
+        <p className="sidebar-label">Project</p>
         <p className="sidebar-name">{artifact.sourceName}</p>
         <dl className="sidebar-facts">
           <div>
-            <dt>{artifact.demo ? "Generated" : "Scanned"}</dt>
-            <dd>{artifact.scannedAt}</dd>
+            <dt>{scannedLabel}</dt>
+            <dd>
+              <time dateTime={artifact.scannedAt}>{formatDate(artifact.scannedAt)}</time>
+            </dd>
           </div>
           <div>
             <dt>Status</dt>
-            <dd>{artifact.status}</dd>
+            <dd>
+              <StatusBadge status={artifact.status} />
+            </dd>
           </div>
           <div>
-            <dt>Evidence</dt>
-            <dd>{artifact.evidence.length}</dd>
+            <dt>Findings</dt>
+            <dd>{artifact.findings.length}</dd>
           </div>
           <div>
             <dt>Dependencies</dt>
             <dd>{artifact.dependencies.length}</dd>
           </div>
           <div>
-            <dt>Claims</dt>
-            <dd>
-              {artifact.findings.length +
-                artifact.capabilities.length +
-                artifact.opportunities.length}
-            </dd>
+            <dt>Evidence</dt>
+            <dd>{artifact.evidence.length}</dd>
           </div>
         </dl>
         <p className="quiet-note">
-          Evidence rows show only relative paths, observations, confidence, and rule IDs.
+          Reports keep relative paths and redacted observations only.
         </p>
       </aside>
     </div>

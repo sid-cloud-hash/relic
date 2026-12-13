@@ -9,6 +9,67 @@ Runtime. No macOS or Linux bundle is configured or validated.
 everything described in the [0.2.0 notes](RELEASE-NOTES-0.2.0.md), which was
 never published as a binary, plus the work below.
 
+## Health check focus
+
+0.3.0 repositions RE.LIC as a local code health check for apps built quickly
+with AI coding tools, and makes the report lead with what needs fixing.
+
+### Findings
+
+- **Leaked credentials are findings now.** Each file with credential-shaped
+  values gets its own finding (High for code, config and real `.env` files;
+  Medium for docs and tests), linked to redacted evidence. Only the location
+  and a `[REDACTED]` marker are ever stored or shown.
+- More key formats are recognised (Stripe, OpenAI, Anthropic, Supabase,
+  `SECRET_KEY`-style names, quoted JSON keys, connection-string passwords,
+  Dockerfile `ENV`/`ARG`), and placeholders in `.env.example`, sample and
+  template files or documented example keys are no longer flagged.
+- New risk checks: server secrets exposed to the browser through
+  `NEXT_PUBLIC_`/`VITE_`/`REACT_APP_`/`EXPO_PUBLIC_` names, SQL built from
+  strings, shell injection, wildcard CORS (High with credentials), unsafe
+  deserialization, debug mode or disabled TLS checks, and `.env` files that
+  `.gitignore` does not cover.
+- Fewer false alarms: Next.js, SvelteKit, Remix and Expo route files, `@/`
+  path aliases and Python package imports no longer count as unused; tooling
+  packages are not reported as unused dependencies; `literal_eval`,
+  `model.eval()`, text inside strings and test files no longer match code
+  evaluation; unused modules are grouped into one finding.
+- Next.js route handlers and more FastAPI decorators are counted in the API
+  surface; Supabase, Firebase, Drizzle, Stripe, OpenAI, Anthropic, Clerk and
+  NextAuth are recognised in the stack.
+- Severities rebalanced: unpinned dependencies are Low, code evaluation is
+  Medium. Findings have direct titles instead of a repeated disclaimer.
+
+### Interface
+
+- Plain wording throughout: Scan a folder, Saved reports, Health report,
+  Summary and Fix-it plan. Opportunity ideas move to a collapsed
+  "Product ideas (experimental)" section at the end.
+- The report opens with security (leaked credentials first), then testing,
+  dependencies and maintainability. Leaked credentials cap the health score.
+- Rescan from any saved report or the report header; a partial-scan banner;
+  clearer errors, with Retry hidden where it cannot help.
+- Accessibility: control borders meet 3:1 contrast, focus is kept after
+  deleting a report and in the idea map drawer, and scan progress is
+  announced less often. Long lists page in groups of 50.
+
+### Security hardening
+
+- Credentials inside dependency URLs (for example
+  `git+https://token@host/...`) are redacted before storage, display and
+  export, and storage rejects any that slip through.
+- A `.git` pointer file that names a network share, an absolute path or a
+  parent folder is rejected before any file access, so scanning a downloaded
+  repository cannot make Windows contact another machine.
+- Evidence previews are withheld for any file with a credential finding, and
+  private-key blocks and quoted secret keys are masked.
+- Markdown exports escape repository text, so a crafted dependency name cannot
+  become a link, image or HTML.
+- The startup log is written only under the app data folder; scan limits also
+  apply inside a single very large folder; a preview must come from the
+  folder that was scanned.
+- Release provenance attestation runs only for version tags.
+
 ## Added since 0.2.0
 
 ### Report and resurrection
@@ -86,12 +147,12 @@ Checked on the combined source before release:
 | Check | Where | Result |
 | --- | --- | --- |
 | `npm run typecheck`, `npm run lint` | Linux | pass |
-| `npm test` | Linux | pass, 141 tests in 12 files |
+| `npm test` | Linux | pass, 161 tests in 12 files |
 | `npm run build` | Linux | pass |
 | `npm audit --omit=dev --audit-level=moderate` | Linux | 0 vulnerabilities |
-| `npm audit --audit-level=high` | Linux | pass (12 moderate, all in the WebdriverIO dev tooling) |
+| `npm audit --audit-level=high` | Linux | pass (moderate findings only, all in the WebdriverIO dev tooling) |
 | `cargo fmt --check`, `cargo clippy --all-targets -D warnings` | Linux | pass |
-| `cargo test --all-targets` | Linux | pass, 176 tests |
+| `cargo test --all-targets` | Linux | pass, 201 tests |
 | Rust checks, installer build and installed-start check | Windows (CI) | see the pull request and release run |
 
 Not executed:

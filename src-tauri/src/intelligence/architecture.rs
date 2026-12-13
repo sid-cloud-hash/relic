@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
-use super::{claim, evidence_row, file_name, is_internal_specifier, resolve_relative_import};
-use crate::detectors::{FactKind, FileFacts, ManifestKind};
+use super::{
+    claim, evidence_row, file_name, is_internal_specifier, resolve_relative_import, ModuleIndex,
+};
+use crate::detectors::{FileFacts, ManifestKind};
 use crate::domain::model::{ClaimType, Dependency, Evidence, Finding, Severity};
 
 const MAX_MODULE_ROWS: usize = 40;
@@ -64,6 +66,25 @@ const DATABASES: &[(&str, &str)] = &[
     ("mysql", "MySQL"),
     ("redis", "Redis"),
     ("sqlalchemy", "SQLAlchemy"),
+    ("@supabase/supabase-js", "Supabase"),
+    ("@supabase/ssr", "Supabase"),
+    ("supabase", "Supabase"),
+    ("firebase", "Firebase"),
+    ("firebase-admin", "Firebase"),
+    ("drizzle-kit", "Drizzle"),
+];
+
+/// Hosted services whose SDK names say something about the product's risk
+/// surface (payments, model APIs). Inferred from declarations only.
+const SERVICES: &[(&str, &str)] = &[
+    ("stripe", "Stripe"),
+    ("@stripe/stripe-js", "Stripe"),
+    ("openai", "OpenAI"),
+    ("@anthropic-ai/sdk", "Anthropic"),
+    ("anthropic", "Anthropic"),
+    ("ai", "Vercel AI SDK"),
+    ("@clerk/nextjs", "Clerk"),
+    ("next-auth", "NextAuth"),
 ];
 
 const FRONTEND: &[&str] = &["React", "Vue", "Svelte", "Angular", "Next.js", "Nuxt"];
@@ -91,12 +112,13 @@ pub(crate) fn infer(
 ) -> (Vec<Evidence>, Vec<Finding>) {
     let mut evidence = Vec::new();
     let mut findings = Vec::new();
-    let anchor = anchor_path(facts);
+    let anchor = super::summary_anchor(facts);
 
-    let (framework_evidence, frameworks) =
-        detect_technologies(dependencies, "Framework", FRAMEWORKS, &mut evidence);
-    let (database_evidence, databases) =
-        detect_technologies(dependencies, "Storage", DATABASES, &mut evidence);
+    // Technology rows are folded into the "Detected technology stack" finding
+    // by the domain rules, so no separate finding is emitted here.
+    let (_, frameworks) = detect_technologies(dependencies, "Framework", FRAMEWORKS, &mut evidence);
+    let (_, databases) = detect_technologies(dependencies, "Storage", DATABASES, &mut evidence);
+    detect_technologies(dependencies, "Service", SERVICES, &mut evidence);
     let module_evidence = module_rows(facts, &anchor, &mut evidence);
     let edge_evidence = module_edges(facts, &anchor, &mut evidence);
     let api_evidence = api_rows(facts, &mut evidence);
@@ -129,29 +151,6 @@ pub(crate) fn infer(
             "",
             structure_ids,
             "finding.architecture",
-        ));
-    }
-
-    let technology_ids: Vec<Uuid> = framework_evidence
-        .iter()
-        .chain(database_evidence.iter())
-        .copied()
-        .collect();
-    if !technology_ids.is_empty() {
-        let mut labels = frameworks.clone();
-        labels.extend(databases.clone());
-        findings.extend(claim(
-            "Technology stack inferred",
-            format!(
-                "Dependency names indicate: {}. This is an inference from declarations, not confirmation that the project uses each library at runtime.",
-                labels.join(", ")
-            ),
-            ClaimType::InferredInsight,
-            0.7,
-            Severity::Info,
-            "Verify frameworks against entry points and build configuration before relying on this summary.",
-            technology_ids,
-            "finding.technology-stack",
         ));
     }
 
@@ -263,7 +262,8 @@ fn module_rows(facts: &[FileFacts], anchor: &str, evidence: &mut Vec<Evidence>) 
         let row = evidence_row(
             "architecture",
             format!(
-                "Module {module}: {files} code files, {lines} measured lines, {imports} internal imports."
+                "Module {}: {files} code files, {lines} measured lines, {imports} internal imports.",
+                module_label(&module)
             ),
             anchor,
             None,
@@ -278,6 +278,7 @@ fn module_rows(facts: &[FileFacts], anchor: &str, evidence: &mut Vec<Evidence>) 
 }
 
 fn module_edges(facts: &[FileFacts], anchor: &str, evidence: &mut Vec<Evidence>) -> Vec<Uuid> {
+    let modules = ModuleIndex::new(facts);
     let mut edges: BTreeMap<(String, String), u32> = BTreeMap::new();
     for item in facts
         .iter()
@@ -285,11 +286,14 @@ fn module_edges(facts: &[FileFacts], anchor: &str, evidence: &mut Vec<Evidence>)
     {
         let source = module_key(&item.relative_path);
         for specifier in &item.imports {
-            if !is_internal_specifier(specifier) {
-                continue;
-            }
-            let Some(target_path) = resolve_relative_import(&item.relative_path, specifier) else {
-                continue;
+            let target_path = match modules.resolve(item, specifier) {
+                Some(index) => facts[index].relative_path.clone(),
+                // Keep unresolved relative imports so a partial scan still
+                // shows the edge to a folder that was not analyzed.
+                None => match resolve_relative_import(&item.relative_path, specifier) {
+                    Some(path) => path,
+                    None => continue,
+                },
             };
             let target = module_key(&target_path);
             if target == source {
@@ -305,7 +309,11 @@ fn module_edges(facts: &[FileFacts], anchor: &str, evidence: &mut Vec<Evidence>)
     for ((source, target), count) in sorted.into_iter().take(MAX_MODULE_EDGES) {
         let row = evidence_row(
             "architecture",
-            format!("Module dependency: {source} references {target} ({count} internal imports)."),
+            format!(
+                "Module dependency: {} references {} ({count} internal imports).",
+                module_label(&source),
+                module_label(&target)
+            ),
             anchor,
             None,
             0.85,
@@ -462,17 +470,12 @@ fn separation_row(
     Some((parts.join(" "), vec![id]))
 }
 
-fn anchor_path(facts: &[FileFacts]) -> String {
-    facts
-        .iter()
-        .find(|item| {
-            matches!(
-                item.kind,
-                FactKind::Manifest | FactKind::Config | FactKind::Code | FactKind::Test
-            )
-        })
-        .map(|item| item.relative_path.clone())
-        .unwrap_or_else(|| ".".to_string())
+fn module_label(module: &str) -> &str {
+    if module == "." {
+        "project root"
+    } else {
+        module
+    }
 }
 
 fn module_key(relative_path: &str) -> String {
@@ -500,6 +503,7 @@ fn internal_imports(item: &FileFacts) -> usize {
 mod tests {
     use super::*;
     use crate::detectors::facts::test_support::facts_for;
+    use crate::detectors::FactKind;
 
     #[test]
     fn module_keys_group_by_two_levels() {
@@ -554,8 +558,9 @@ mod tests {
         assert!(evidence
             .iter()
             .any(|row| row.observation.contains("Framework: React")));
+        // The stack summary is emitted once, by the domain rules.
         assert!(findings
             .iter()
-            .any(|finding| finding.rule_id == "finding.technology-stack"));
+            .all(|finding| finding.rule_id != "finding.technology-stack"));
     }
 }

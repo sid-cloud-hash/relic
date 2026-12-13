@@ -1,4 +1,4 @@
-import { useMemo, useState, type JSX, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import type {
   EvidenceDto,
   EvidencePreview,
@@ -8,7 +8,9 @@ import type {
   OpportunityDto
 } from "@/app/model";
 import { tauriApi } from "@/app/tauri";
-import { ClaimBadge } from "@/components/ClaimBadge";
+import { CLAIM_LABELS, ClaimBadge } from "@/components/ClaimBadge";
+import { confidenceLabel } from "@/components/EvidenceList";
+import { PagedList } from "@/components/PagedList";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { buildEvidenceIndex, evidenceSummary } from "@/lib/evidence";
 
@@ -21,6 +23,21 @@ const LAYERS = [
   "monetization",
   "resurrection"
 ] as const;
+
+// Display names for node kinds; the data keeps its own identifiers.
+const KIND_LABELS: Record<string, string> = {
+  repository: "project",
+  capability: "feature",
+  problem: "problem",
+  audience: "audience",
+  product: "product idea",
+  monetization: "pricing",
+  resurrection: "plan"
+};
+
+function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? kind;
+}
 
 const WIDTH = 1400;
 const MIN_HEIGHT = 620;
@@ -113,6 +130,8 @@ export function OpportunityGraph({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewState>({ kind: "idle" });
+  const drawerHeading = useRef<HTMLHeadingElement | null>(null);
+  const nodeButtons = useRef(new Map<string, HTMLButtonElement>());
   const evidenceById = useMemo(() => buildEvidenceIndex(evidence), [evidence]);
   const findingsById = useMemo(
     () => new Map(findings.map((finding) => [finding.id, finding])),
@@ -122,8 +141,11 @@ export function OpportunityGraph({
     () => new Map(opportunities.map((opportunity) => [opportunity.id, opportunity])),
     [opportunities]
   );
-  const height = graphHeight(graph.nodes);
-  const positions = layoutNodes(graph.nodes, height);
+  // Layout depends only on the nodes, so hovering never recomputes it.
+  const { height, positions } = useMemo(() => {
+    const nodeHeight = graphHeight(graph.nodes);
+    return { height: nodeHeight, positions: layoutNodes(graph.nodes, nodeHeight) };
+  }, [graph.nodes]);
   const selected = graph.nodes.find((node) => node.id === selectedId) ?? null;
   const hasNodes = positions.size > 0;
   const canPreview = Boolean(sourceToken && artifactId);
@@ -160,9 +182,21 @@ export function OpportunityGraph({
     );
   }, [selected, opportunitiesById, opportunities]);
 
+  useEffect(() => {
+    if (selectedId) {
+      drawerHeading.current?.focus();
+    }
+  }, [selectedId]);
+
   const select = (nodeId: string) => {
     setSelectedId(nodeId);
     setPreview({ kind: "idle" });
+  };
+
+  const closeDrawer = () => {
+    const returnTo = selectedId ? nodeButtons.current.get(selectedId) : undefined;
+    setSelectedId(null);
+    returnTo?.focus();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, nodeId: string) => {
@@ -194,7 +228,7 @@ export function OpportunityGraph({
     <div className="graph-shell">
       <div className="graph-scroll">
         <div className="graph-canvas" style={{ aspectRatio: `${WIDTH} / ${height}` }}>
-          <div className="graph-visual" role="img" aria-label="Opportunity graph">
+          <div className="graph-visual" role="img" aria-label="Idea map">
             <svg viewBox={`0 0 ${WIDTH} ${height}`} aria-hidden="true" focusable="false">
               <defs>
                 <marker
@@ -238,15 +272,23 @@ export function OpportunityGraph({
               return (
                 <button
                   key={node.id}
+                  ref={(element) => {
+                    if (element) {
+                      nodeButtons.current.set(node.id, element);
+                    } else {
+                      nodeButtons.current.delete(node.id);
+                    }
+                  }}
                   type="button"
                   className="graph-node"
+                  title={node.label}
                   data-kind={node.kind}
                   data-hovered={hoveredId === node.id ? "true" : "false"}
                   style={{
                     left: `${(position.x / WIDTH) * 100}%`,
                     top: `${(position.y / height) * 100}%`
                   }}
-                  aria-label={`${node.label}, ${node.claimType}`}
+                  aria-label={`${node.label}, ${kindLabel(node.kind)}, ${CLAIM_LABELS[node.claimType] ?? node.claimType}`}
                   aria-pressed={selectedId === node.id}
                   onClick={() => select(node.id)}
                   onMouseEnter={() => setHoveredId(node.id)}
@@ -255,7 +297,7 @@ export function OpportunityGraph({
                   onBlur={() => setHoveredId(null)}
                   onKeyDown={(event) => handleKeyDown(event, node.id)}
                 >
-                  <span className="graph-node-kind">{node.kind}</span>
+                  <span className="graph-node-kind">{kindLabel(node.kind)}</span>
                   <span className="graph-node-label">{node.label}</span>
                 </button>
               );
@@ -264,34 +306,40 @@ export function OpportunityGraph({
         </div>
       </div>
 
-      <aside className="graph-detail graph-drawer" aria-live="polite" aria-label="Node details">
+      <aside className="graph-detail graph-drawer" aria-label="Node details">
         {selected ? (
           <>
             <div className="graph-detail-head">
               <div>
-                <p className="sidebar-label">{selected.kind}</p>
-                <h3>{selected.label}</h3>
+                <p className="sidebar-label">{kindLabel(selected.kind)}</p>
+                <h3 ref={drawerHeading} tabIndex={-1}>
+                  {selected.label}
+                </h3>
               </div>
               <div className="graph-drawer-actions">
                 <ClaimBadge claimType={selected.claimType} />
                 <button
                   type="button"
                   className="button button-quiet"
-                  onClick={() => setSelectedId(null)}
+                  onClick={closeDrawer}
                 >
                   Close details
                 </button>
               </div>
             </div>
-            <p className="graph-confidence">Confidence: {selected.confidence.toFixed(2)}</p>
+            <p className="graph-confidence">Confidence: {confidenceLabel(selected.confidence)}</p>
 
             <section className="drawer-section" aria-labelledby="drawer-findings">
-              <h4 id="drawer-findings">Linked facts &amp; hypotheses</h4>
+              <h4 id="drawer-findings">Linked findings</h4>
               {linkedFindings.length === 0 ? (
                 <p className="quiet-note">No findings share evidence with this node.</p>
               ) : (
-                <ul className="drawer-links">
-                  {linkedFindings.map((finding) => (
+                <PagedList
+                  key={selected.id}
+                  className="drawer-links"
+                  noun="findings"
+                  items={linkedFindings}
+                  renderItem={(finding) => (
                     <li key={finding.id}>
                       <div className="drawer-link-head">
                         <SeverityBadge severity={finding.severity} />
@@ -303,16 +351,20 @@ export function OpportunityGraph({
                         <p className="drawer-recommendation">{finding.recommendation}</p>
                       ) : null}
                     </li>
-                  ))}
-                </ul>
+                  )}
+                />
               )}
             </section>
 
             {linkedOpportunities.length > 0 ? (
               <section className="drawer-section" aria-labelledby="drawer-opportunities">
-                <h4 id="drawer-opportunities">Linked opportunities</h4>
-                <ul className="drawer-links">
-                  {linkedOpportunities.map((opportunity) => (
+                <h4 id="drawer-opportunities">Linked product ideas</h4>
+                <PagedList
+                  key={selected.id}
+                  className="drawer-links"
+                  noun="ideas"
+                  items={linkedOpportunities}
+                  renderItem={(opportunity) => (
                     <li key={opportunity.id}>
                       <div className="drawer-link-head">
                         <span>{opportunity.title}</span>
@@ -320,8 +372,8 @@ export function OpportunityGraph({
                       </div>
                       <p>{opportunity.rationale}</p>
                     </li>
-                  ))}
-                </ul>
+                  )}
+                />
               </section>
             ) : null}
 
@@ -330,8 +382,12 @@ export function OpportunityGraph({
               {selected.evidenceIds.length === 0 ? (
                 <p className="quiet-note">No evidence is linked to this node.</p>
               ) : (
-                <ul className="drawer-evidence">
-                  {selected.evidenceIds.map((evidenceId) => {
+                <PagedList
+                  key={selected.id}
+                  className="drawer-evidence"
+                  noun="evidence"
+                  items={selected.evidenceIds}
+                  renderItem={(evidenceId) => {
                     const item = evidenceById.get(evidenceId);
                     const active =
                       preview.kind !== "idle" && preview.evidenceId === evidenceId
@@ -383,13 +439,13 @@ export function OpportunityGraph({
                         Evidence unavailable
                       </li>
                     );
-                  })}
-                </ul>
+                  }}
+                />
               )}
               {!canPreview ? (
                 <p className="quiet-note">
-                  Snippet previews require the folder from this session. Re-scan the folder to
-                  enable them.
+                  Snippet previews need the folder from this session. Rescan the folder to enable
+                  them.
                 </p>
               ) : null}
             </section>
@@ -400,7 +456,7 @@ export function OpportunityGraph({
                 className="button button-primary"
                 onClick={() => onSelectOpportunity(opportunityIdFor(selected))}
               >
-                Open resurrection
+                View plan
               </button>
             ) : null}
           </>

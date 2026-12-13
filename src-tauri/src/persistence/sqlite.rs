@@ -662,6 +662,19 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// The opaque source key recorded with one scan, if any.
+    pub fn source_key_for_artifact(&self, id: &Uuid) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT source_key FROM scan WHERE id = ?1",
+                params![id.to_string()],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// Returns the immediately older stored scan that shares this scan's opaque
     /// source key. `None` for the first scan, demo artifacts, or artifacts
     /// stored before rescan history existed.
@@ -722,6 +735,20 @@ impl SqliteStore {
             if !is_safe_relative_path(&dependency.manifest_path) {
                 return Err(StoreError::InvalidArtifact(
                     "dependency manifest path must be a forward-slash relative path".to_string(),
+                ));
+            }
+            let fields = [
+                Some(dependency.name.as_str()),
+                Some(dependency.version_req.as_str()),
+                dependency.resolved_version.as_deref(),
+            ];
+            if fields
+                .into_iter()
+                .flatten()
+                .any(crate::intelligence::dependencies::dependency_text_is_sensitive)
+            {
+                return Err(StoreError::InvalidArtifact(
+                    "dependency text must not carry credentials".to_string(),
                 ));
             }
         }
@@ -1844,6 +1871,45 @@ mod tests {
             store.save_artifact(&artifact),
             Err(StoreError::InvalidArtifact(_))
         ));
+    }
+
+    #[test]
+    fn rejects_dependencies_that_carry_credentials() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let dependency = |version_req: &str, resolved: Option<&str>| Dependency {
+            id: Uuid::new_v4(),
+            ecosystem: "npm".to_string(),
+            name: "private-lib".to_string(),
+            version_req: version_req.to_string(),
+            resolved_version: resolved.map(str::to_string),
+            scope: "runtime".to_string(),
+            direct: true,
+            manifest_path: "package.json".to_string(),
+            line_start: None,
+        };
+
+        for (version_req, resolved) in [
+            ("git+https://x-access-token:abc123@github.com/o/r.git", None),
+            ("git+https://abc123@github.com/o/r.git", None),
+            ("^1.0.0", Some("https://user:pass@registry.example/r.tgz")),
+        ] {
+            let mut artifact = Artifact::for_test_with_redacted_secret();
+            artifact.dependencies = vec![dependency(version_req, resolved)];
+            assert!(
+                matches!(
+                    store.save_artifact(&artifact),
+                    Err(StoreError::InvalidArtifact(_))
+                ),
+                "{version_req} / {resolved:?} should be rejected"
+            );
+        }
+
+        let mut artifact = Artifact::for_test_with_redacted_secret();
+        artifact.dependencies = vec![dependency(
+            "git+https://[REDACTED]@github.com/o/r.git",
+            Some("1.0.0"),
+        )];
+        store.save_artifact(&artifact).unwrap();
     }
 
     #[test]

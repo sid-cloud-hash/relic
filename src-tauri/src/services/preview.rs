@@ -9,7 +9,9 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path};
+use std::sync::OnceLock;
 
+use regex::Regex;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -82,6 +84,25 @@ fn clip(line: &str) -> String {
     clipped
 }
 
+/// Preview-only patterns for quoted keys and connection-string passwords that
+/// the detector's line heuristics do not cover, such as `{"password": "x"}`.
+fn preview_secret_regex() -> &'static Regex {
+    static PREVIEW_SECRET: OnceLock<Regex> = OnceLock::new();
+    PREVIEW_SECRET.get_or_init(|| {
+        Regex::new(
+            r#"(?i)["']?(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]|Password=[^;"\s]+"#,
+        )
+        .expect("valid preview secret regex")
+    })
+}
+
+fn private_key_begin_regex() -> &'static Regex {
+    static BEGIN: OnceLock<Regex> = OnceLock::new();
+    BEGIN.get_or_init(|| {
+        Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").expect("valid key marker regex")
+    })
+}
+
 /// Reads a small window around one evidence location. `root` must come from
 /// the in-memory token registry, never from the renderer.
 pub fn read_preview(
@@ -90,11 +111,13 @@ pub fn read_preview(
     evidence_id: Uuid,
 ) -> Result<EvidencePreview, AppError> {
     let evidence = find_evidence(artifact, evidence_id).ok_or_else(unavailable)?;
-    if artifact.demo
-        || evidence.redacted
-        || evidence.category == "secret"
-        || is_credential_file_name(&evidence.relative_path)
-    {
+    // Any credential finding in the same file withholds the whole file: line
+    // masking cannot be trusted to catch every shape a secret takes.
+    let file_holds_secret = artifact.evidence.iter().any(|other| {
+        other.relative_path == evidence.relative_path
+            && (other.redacted || other.category == "secret")
+    });
+    if artifact.demo || file_holds_secret || is_credential_file_name(&evidence.relative_path) {
         return Err(AppError::new(
             "PreviewWithheld",
             "This evidence refers to a credential-bearing file, so no preview is shown.",
@@ -144,6 +167,7 @@ pub fn read_preview(
     let mut line_number = 0u32;
     let mut truncated = false;
     let mut buffer = String::new();
+    let mut in_private_key = false;
 
     loop {
         buffer.clear();
@@ -155,6 +179,16 @@ pub fn read_preview(
         if buffer.contains('\0') {
             return Err(unavailable());
         }
+        // Key state is tracked from line 1 so a window that opens inside a
+        // key body still masks it.
+        let starts_key = private_key_begin_regex().is_match(&buffer);
+        let key_line = in_private_key || starts_key;
+        if starts_key {
+            in_private_key = true;
+        }
+        if in_private_key && buffer.contains("-----END") {
+            in_private_key = false;
+        }
         if line_number < start {
             continue;
         }
@@ -162,7 +196,8 @@ pub fn read_preview(
             truncated = true;
             break;
         }
-        if line_contains_credential(&buffer) {
+        if key_line || line_contains_credential(&buffer) || preview_secret_regex().is_match(&buffer)
+        {
             masked_lines = masked_lines.saturating_add(1);
             lines.push(PreviewLine {
                 number: line_number,
@@ -251,6 +286,60 @@ mod tests {
         artifact.evidence[0].file_fingerprint = "0000000000000000".to_string();
         let error = read_preview(&root, &artifact, artifact.evidence[0].id).unwrap_err();
         assert_eq!(error.code, "PreviewChanged");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn withholds_a_file_when_any_evidence_in_it_is_a_credential() {
+        let root = temp_root();
+        let body = "line 1\nline 2\nline 3\nline 4\n";
+        fs::write(root.join("config.js"), body).unwrap();
+        let mut artifact = artifact_for("config.js", body.len() as u64);
+        let mut secret = artifact.evidence[0].clone();
+        secret.id = Uuid::new_v4();
+        secret.category = "secret".to_string();
+        secret.redacted = true;
+        artifact.evidence.push(secret);
+
+        let error = read_preview(&root, &artifact, artifact.evidence[0].id).unwrap_err();
+        assert_eq!(error.code, "PreviewWithheld");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn masks_private_key_bodies_and_quoted_secret_keys() {
+        let root = temp_root();
+        let body = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+                    b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n\
+                    QyNTUxOQAAACBmYWtla2V5Ym9keWZvcnRlc3RzMDAw\n\
+                    -----END OPENSSH PRIVATE KEY-----\n\
+                    {\"password\": \"hunter2value\"}\n\
+                    Server=db;User Id=app;Password=Sup3rS3cret;\n\
+                    const visible = 1;\n";
+        fs::write(root.join("notes.txt"), body).unwrap();
+        let mut artifact = artifact_for("notes.txt", body.len() as u64);
+        // The window opens inside the key body.
+        artifact.evidence[0].line_start = Some(5);
+        artifact.evidence[0].line_end = Some(5);
+
+        let preview = read_preview(&root, &artifact, artifact.evidence[0].id).unwrap();
+        for line in &preview.lines {
+            for leak in [
+                "b3Blbn",
+                "QyNTUx",
+                "hunter2value",
+                "Sup3rS3cret",
+                "PRIVATE KEY",
+            ] {
+                assert!(!line.text.contains(leak), "{} leaks {leak}", line.text);
+            }
+        }
+        assert_eq!(preview.masked_lines, 5);
+        assert_eq!(preview.line_start, 2);
+        assert!(preview
+            .lines
+            .iter()
+            .any(|line| line.text == "const visible = 1;"));
         let _ = fs::remove_dir_all(root);
     }
 

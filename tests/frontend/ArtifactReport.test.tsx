@@ -11,6 +11,10 @@ const fixtureSecret = readFileSync(
   .split("=")[1]
   .trim();
 
+function expand(title: string): void {
+  fireEvent.click(screen.getByRole("button", { name: `Expand ${title}` }));
+}
+
 describe("ArtifactReport", () => {
   it("shows a claim type and its evidence trail", () => {
     render(
@@ -21,7 +25,8 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
-    expect(screen.getByText("Hypothesis")).toBeVisible();
+    expand("Product ideas (experimental)");
+    expect(screen.getByText("Educated guess")).toBeVisible();
     // Brief conflict: every claim card has its own control, so the single-button
     // assertion is scoped to the Hypothesis opportunity card.
     const opportunityCard = screen
@@ -44,20 +49,20 @@ describe("ArtifactReport", () => {
     );
 
     for (const heading of [
+      "Security concerns",
+      "Testing",
+      "Dependencies",
+      "Maintainability & technical debt",
+      "Architecture & technology",
+      "Other notes",
+      "All recommendations",
+      "What the app does",
+      "Recent activity",
+      "Measurements",
       "Identity",
-      "Anatomy",
-      "Project Measurements",
-      "Architecture & Technology",
-      "Dependency Inventory",
-      "Maintainability & Technical Debt",
-      "Testing Maturity",
-      "Potential Security Concerns",
-      "Dormancy",
-      "Signals",
-      "Prioritized Recommendations",
-      "What this report cannot verify",
-      "Recovered Capabilities",
-      "Opportunities"
+      "Scan coverage",
+      "What this report can’t check",
+      "Product ideas (experimental)"
     ]) {
       expect(screen.getByRole("heading", { name: heading })).toBeVisible();
     }
@@ -72,6 +77,8 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
+
+    expand("Measurements");
 
     expect(screen.getByText("Primary language")).toBeVisible();
     expect(screen.getAllByText("TypeScript").length).toBeGreaterThan(0);
@@ -113,6 +120,8 @@ describe("ArtifactReport", () => {
       />
     );
 
+    expand("Recent activity");
+
     expect(screen.getAllByText("Medium impact").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Info").length).toBeGreaterThan(0);
     expect(screen.getByText(/recommended next step:/i)).toBeVisible();
@@ -134,6 +143,10 @@ describe("ArtifactReport", () => {
       />
     );
 
+    expand("Recent activity");
+    expand("What the app does");
+    expand("Product ideas (experimental)");
+
     const articles = document.querySelectorAll("article.claim-card");
     expect(articles.length).toBe(4);
     for (const article of articles) {
@@ -147,7 +160,7 @@ describe("ArtifactReport", () => {
     }
   });
 
-  it("reveals paths, line ranges, confidence, redaction status, and rule IDs", () => {
+  it("reveals paths, line ranges, confidence, redaction and rule IDs on hover", () => {
     render(
       <ArtifactReport
         artifact={artifactFixture}
@@ -156,6 +169,7 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
+    expand("Product ideas (experimental)");
     const card = screen
       .getByRole("heading", { name: /product direction: relicclient/i })
       .closest("article") as HTMLElement;
@@ -168,10 +182,17 @@ describe("ArtifactReport", () => {
     expect(within(card).getByText("1–12")).toBeVisible();
     expect(within(card).getByText(".env.example")).toBeVisible();
     expect(within(card).getByText("1")).toBeVisible();
-    expect(within(card).getAllByText("0.90").length).toBeGreaterThanOrEqual(2);
-    expect(within(card).getAllByText("Not redacted")).toHaveLength(2);
-    expect(within(card).getByText("manifest.detect")).toBeVisible();
-    expect(within(card).getByText("secret.detect")).toBeVisible();
+    expect(within(card).getAllByText("High").length).toBeGreaterThanOrEqual(2);
+    expect(within(card).queryByText("Not redacted")).toBeNull();
+    expect(within(card).queryByText("0.90")).toBeNull();
+    expect(within(card).getByText("package.json").closest("li")).toHaveAttribute(
+      "title",
+      "Rule: manifest.detect"
+    );
+    expect(within(card).getByText(".env.example").closest("li")).toHaveAttribute(
+      "title",
+      "Rule: secret.detect"
+    );
 
     expect(within(card).getAllByText("Potential credential detected [REDACTED]")).toHaveLength(1);
     expect(within(card).getByText("Redacted")).toBeVisible();
@@ -196,6 +217,7 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
+    expand("Product ideas (experimental)");
 
     const card = screen
       .getByRole("heading", { name: /product direction: relicclient/i })
@@ -205,7 +227,7 @@ describe("ArtifactReport", () => {
     expect(within(card).getByText("Evidence unavailable")).toBeVisible();
   });
 
-  it("shows DEMO SPECIMEN only for demo artifacts", () => {
+  it("shows SAMPLE DATA only for demo artifacts", () => {
     const { rerender } = render(
       <ArtifactReport
         artifact={{ ...artifactFixture, demo: true }}
@@ -214,7 +236,7 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
-    expect(screen.getAllByText("DEMO SPECIMEN").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("SAMPLE DATA").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Generated").length).toBeGreaterThan(0);
     expect(screen.queryByText("Scanned")).not.toBeInTheDocument();
 
@@ -226,7 +248,7 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
-    expect(screen.queryByText("DEMO SPECIMEN")).not.toBeInTheDocument();
+    expect(screen.queryByText("SAMPLE DATA")).not.toBeInTheDocument();
     expect(screen.getAllByText("Scanned")).toHaveLength(2);
   });
 
@@ -248,9 +270,10 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
+    expand("Scan coverage");
 
     expect(screen.getByText(/no files were found in the selected folder/i)).toBeVisible();
-    expect(screen.getAllByText("empty").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Empty").length).toBeGreaterThan(0);
   });
 
   it("explains why a partial artifact may be incomplete", () => {
@@ -263,11 +286,11 @@ describe("ArtifactReport", () => {
       />
     );
 
-    expect(screen.getByText(/a scan limit was reached, or an entry could not be read/i)).toBeVisible();
-    expect(screen.getByText(/this report may be incomplete/i)).toBeVisible();
+    expect(screen.getByText(/partial scan: a limit was reached/i)).toBeVisible();
+    expect(screen.getByText(/add large folders to skip and rescan/i)).toBeVisible();
   });
 
-  it("opens the resurrection for an opportunity", () => {
+  it("opens the plan for a product idea", () => {
     const onSelectOpportunity = vi.fn();
     render(
       <ArtifactReport
@@ -277,8 +300,9 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={onSelectOpportunity}
       />
     );
+    expand("Product ideas (experimental)");
 
-    fireEvent.click(screen.getByRole("button", { name: /open resurrection/i }));
+    fireEvent.click(screen.getByRole("button", { name: /view plan/i }));
     expect(onSelectOpportunity).toHaveBeenCalledWith(opportunityId);
   });
 
@@ -291,11 +315,12 @@ describe("ArtifactReport", () => {
         onSelectOpportunity={vi.fn()}
       />
     );
+    expand("Recent activity");
 
-    expect(screen.getByText(/no dormancy signals recovered/i)).toBeVisible();
+    expect(screen.getByText(/no activity information was found/i)).toBeVisible();
   });
 
-  it("summarizes anatomy counts and evidence categories", () => {
+  it("summarizes scan coverage and evidence categories", () => {
     render(
       <ArtifactReport
         artifact={artifactFixture}
@@ -305,15 +330,17 @@ describe("ArtifactReport", () => {
       />
     );
 
+    expand("Scan coverage");
+
     expect(screen.getByText(/3 evidence items/i)).toBeVisible();
-    expect(screen.getByText(/1 recovered capability/i)).toBeVisible();
-    expect(screen.getByText(/1 opportunity/i)).toBeVisible();
+    expect(screen.getByText(/1 feature found/i)).toBeVisible();
+    expect(screen.getByText(/1 product idea/i)).toBeVisible();
     expect(screen.getByText(/manifest: 1/i)).toBeVisible();
     expect(screen.getByText(/secret: 1/i)).toBeVisible();
     expect(screen.getByText(/test: 1/i)).toBeVisible();
   });
 
-  it("shows an executive summary with severity counts and top recommendations", () => {
+  it("shows a summary with impact counts and no duplicate recommendations", () => {
     render(
       <ArtifactReport
         artifact={artifactFixture}
@@ -325,10 +352,9 @@ describe("ArtifactReport", () => {
 
     const summary = screen.getByRole("region", { name: /report summary/i });
     expect(within(summary).getByText(/2 findings/i)).toBeVisible();
-    expect(within(summary).getByText(/1 medium/i)).toBeVisible();
-    expect(
-      within(summary).getByText(/confirm whether the project is still maintained/i)
-    ).toBeVisible();
+    expect(within(summary).getByText(/1 medium impact/i)).toBeVisible();
+    // The top issues live in the overview; the summary no longer repeats them.
+    expect(within(summary).queryByText(/confirm whether the project is still maintained/i)).toBeNull();
   });
 
   it("offers a section table of contents with an active entry", () => {
@@ -343,7 +369,7 @@ describe("ArtifactReport", () => {
 
     const nav = screen.getByRole("navigation", { name: /report sections/i });
     expect(within(nav).getAllByRole("link")).toHaveLength(14);
-    expect(within(nav).getByRole("link", { name: /identity/i })).toHaveAttribute(
+    expect(within(nav).getByRole("link", { name: /security concerns/i })).toHaveAttribute(
       "aria-current",
       "location"
     );
@@ -383,7 +409,7 @@ describe("ArtifactReport", () => {
       />
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "High" }));
+    fireEvent.click(screen.getByRole("button", { name: "High impact" }));
     expect(screen.getByRole("status")).toHaveTextContent(/0 findings/i);
     expect(screen.getByText(/no findings match/i)).toBeVisible();
   });
@@ -398,6 +424,7 @@ describe("ArtifactReport", () => {
       />
     );
 
+    expand("Recent activity");
     fireEvent.change(screen.getByLabelText(/search findings/i), {
       target: { value: "dormancy" }
     });
@@ -444,7 +471,7 @@ describe("ArtifactReport", () => {
     );
 
     const architecture = screen
-      .getByRole("heading", { name: "Architecture & Technology" })
+      .getByRole("heading", { name: "Architecture & technology" })
       .closest("section") as HTMLElement;
     expect(within(architecture).getAllByRole("article")).toHaveLength(50);
 
@@ -492,5 +519,105 @@ describe("ArtifactReport", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(/could not be exported/i);
+  });
+
+  it("lists possible leaked credentials first in the security section, redacted only", () => {
+    const secretFinding = {
+      ...artifactFixture.findings[0],
+      id: "finding-secret",
+      ruleId: "finding.secret",
+      severity: "high" as const,
+      title: "Possible credential in .env.example",
+      evidenceIds: ["evidence-secret"]
+    };
+    const riskFinding = {
+      ...artifactFixture.findings[0],
+      id: "finding-risk",
+      ruleId: "finding.risk-pattern",
+      title: "Shell command built from input"
+    };
+    render(
+      <ArtifactReport
+        artifact={{
+          ...artifactFixture,
+          findings: [...artifactFixture.findings, riskFinding, secretFinding]
+        }}
+        exportState={{ kind: "idle" }}
+        onExport={vi.fn()}
+        onSelectOpportunity={vi.fn()}
+      />
+    );
+
+    const security = screen
+      .getByRole("heading", { name: "Security concerns" })
+      .closest("section") as HTMLElement;
+    const block = within(security).getByRole("note", { name: "Possible leaked credentials" });
+    expect(within(block).getByText(".env.example:1")).toBeVisible();
+    expect(within(block).getByText("[REDACTED]")).toBeVisible();
+    const titles = within(security)
+      .getAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent);
+    expect(titles).toEqual([
+      "Possible leaked credentials",
+      "Possible credential in .env.example",
+      "Shell command built from input"
+    ]);
+    expect(document.body.textContent).not.toContain(fixtureSecret);
+  });
+
+  it("shows no credential block when no secret evidence exists", () => {
+    render(
+      <ArtifactReport
+        artifact={{
+          ...artifactFixture,
+          evidence: artifactFixture.evidence.filter((item) => item.category !== "secret")
+        }}
+        exportState={{ kind: "idle" }}
+        onExport={vi.fn()}
+        onSelectOpportunity={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole("note", { name: "Possible leaked credentials" })).toBeNull();
+  });
+
+  it("says a failed comparison couldn't be loaded", () => {
+    render(
+      <ArtifactReport
+        artifact={{ ...artifactFixture, hasPreviousScan: true }}
+        exportState={{ kind: "idle" }}
+        diffState="error"
+        onExport={vi.fn()}
+        onSelectOpportunity={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("The comparison couldn’t be loaded.")).toBeVisible();
+    expect(screen.queryByText(/no longer saved/i)).toBeNull();
+  });
+
+  it("offers Rescan in the header only when a handler is given", () => {
+    const onRescan = vi.fn();
+    const { rerender } = render(
+      <ArtifactReport
+        artifact={artifactFixture}
+        exportState={{ kind: "idle" }}
+        onExport={vi.fn()}
+        onRescan={onRescan}
+        onSelectOpportunity={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Rescan relic-mini-repo" }));
+    expect(onRescan).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ArtifactReport
+        artifact={artifactFixture}
+        exportState={{ kind: "idle" }}
+        onExport={vi.fn()}
+        onSelectOpportunity={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole("button", { name: /rescan/i })).toBeNull();
   });
 });

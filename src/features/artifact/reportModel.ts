@@ -1,21 +1,29 @@
 import type { FindingDto, Severity } from "@/app/model";
 
+// Display order: what to fix first, then context, then the experimental extras.
+// `collapsed` sections start closed so the report opens on what matters.
 export const REPORT_SECTIONS = [
-  { id: "report-identity", title: "Identity" },
-  { id: "report-anatomy", title: "Anatomy" },
-  { id: "report-profile", title: "Project Measurements" },
-  { id: "report-architecture", title: "Architecture & Technology" },
-  { id: "report-dependencies", title: "Dependency Inventory" },
-  { id: "report-debt", title: "Maintainability & Technical Debt" },
-  { id: "report-testing", title: "Testing Maturity" },
-  { id: "report-security", title: "Potential Security Concerns" },
-  { id: "report-capabilities", title: "Recovered Capabilities" },
-  { id: "report-dormancy", title: "Dormancy" },
-  { id: "report-signals", title: "Signals" },
-  { id: "report-recommendations", title: "Prioritized Recommendations" },
-  { id: "report-limits", title: "What this report cannot verify" },
-  { id: "report-opportunities", title: "Opportunities" }
+  { id: "report-security", title: "Security concerns", collapsed: false },
+  { id: "report-testing", title: "Testing", collapsed: false },
+  { id: "report-dependencies", title: "Dependencies", collapsed: false },
+  { id: "report-debt", title: "Maintainability & technical debt", collapsed: false },
+  { id: "report-architecture", title: "Architecture & technology", collapsed: false },
+  { id: "report-signals", title: "Other notes", collapsed: false },
+  { id: "report-recommendations", title: "All recommendations", collapsed: false },
+  { id: "report-capabilities", title: "What the app does", collapsed: true },
+  { id: "report-dormancy", title: "Recent activity", collapsed: true },
+  { id: "report-profile", title: "Measurements", collapsed: true },
+  { id: "report-identity", title: "Identity", collapsed: true },
+  { id: "report-anatomy", title: "Scan coverage", collapsed: true },
+  { id: "report-limits", title: "What this report can’t check", collapsed: false },
+  { id: "report-opportunities", title: "Product ideas (experimental)", collapsed: true }
 ] as const;
+
+export type ReportSectionId = (typeof REPORT_SECTIONS)[number]["id"];
+
+export function sectionTitle(id: ReportSectionId): string {
+  return REPORT_SECTIONS.find((section) => section.id === id)?.title ?? id;
+}
 
 export const FINDING_PAGE_SIZE = 50;
 export const DEPENDENCY_PAGE_SIZE = 50;
@@ -39,7 +47,9 @@ const DEBT_RULES = new Set([
 
 const TESTING_RULES = new Set(["finding.tests-missing", "finding.test-ratio"]);
 
-const SECURITY_RULES = new Set(["finding.risk-pattern"]);
+export const SECRET_RULE = "finding.secret";
+
+const SECURITY_RULES = new Set(["finding.risk-pattern", SECRET_RULE]);
 
 export type FindingGroups = {
   architecture: FindingDto[];
@@ -71,7 +81,11 @@ export function classifyFindings(findings: FindingDto[]): FindingGroups {
     architecture: take((finding) => ARCHITECTURE_RULES.has(finding.ruleId)),
     debt: take((finding) => DEBT_RULES.has(finding.ruleId)),
     testing: take((finding) => TESTING_RULES.has(finding.ruleId)),
-    security: take((finding) => SECURITY_RULES.has(finding.ruleId)),
+    // Leaked credentials lead the security section; the sort is stable otherwise.
+    security: take((finding) => SECURITY_RULES.has(finding.ruleId)).sort(
+      (left, right) =>
+        Number(right.ruleId === SECRET_RULE) - Number(left.ruleId === SECRET_RULE)
+    ),
     dormancy: take((finding) => finding.ruleId === "finding.dormancy"),
     dependencyNotes: take(isDependencyFinding),
     signals: take(() => true)

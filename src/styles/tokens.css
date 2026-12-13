@@ -11,6 +11,8 @@
   --color-surface-raised: #262a23;
   --color-border: #3c4238;
   --color-border-strong: #59614f;
+  /* Input, button and chip outlines: at least 3:1 against every surface. */
+  --color-control-border: #6f7864;
   --color-text: #e6e5df;
   --color-muted: #a9aea3;
   --color-accent: #c9db77;
@@ -45,6 +47,7 @@
   --color-surface-raised: #eef0e7;
   --color-border: #d5d9cb;
   --color-border-strong: #b3baa7;
+  --color-control-border: #7a8270;
   --color-text: #1c211a;
   --color-muted: #596154;
   --color-accent: #4d6a12;
@@ -73,6 +76,8 @@
     --color-surface-raised: #eef0e7;
     --color-border: #d5d9cb;
     --color-border-strong: #b3baa7;
+    --color-control-border: #7a8270;
+  --color-control-border: #7a8270;
     --color-text: #1c211a;
     --color-muted: #596154;
     --color-accent: #4d6a12;

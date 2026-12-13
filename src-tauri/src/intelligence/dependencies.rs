@@ -6,6 +6,9 @@
 //! by design rather than guessed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use serde_json::Value as JsonValue;
 use toml::Value as TomlValue;
@@ -45,7 +48,9 @@ pub(crate) fn inventory(facts: &[FileFacts]) -> (Vec<Evidence>, Vec<Finding>, Ve
         let Some(text) = &facts.manifest_text else {
             continue;
         };
-        match parse_manifest(kind, text) {
+        match parse_manifest(kind, text)
+            .map(|deps| development_requirements(kind, &facts.relative_path, deps))
+        {
             Err(reason) => {
                 evidence.push(evidence_row(
                     "dependency-inventory",
@@ -141,6 +146,9 @@ pub(crate) fn inventory(facts: &[FileFacts]) -> (Vec<Evidence>, Vec<Finding>, Ve
     }
     indirect.sort_by(|left, right| left.name.cmp(&right.name));
     entries.extend(indirect);
+    for item in &mut entries {
+        redact_dependency(item);
+    }
 
     findings.extend(loose_pin_findings(&entries, &mut evidence));
     findings.extend(duplicate_findings(&entries, &mut evidence));
@@ -155,6 +163,42 @@ pub(crate) fn inventory(facts: &[FileFacts]) -> (Vec<Evidence>, Vec<Finding>, Ve
     });
 
     (evidence, findings, entries)
+}
+
+const REDACTED: &str = "[REDACTED]";
+
+/// Manifests and lockfiles may pin a private source by URL, and that URL can
+/// carry a token. Every dependency string passes through here before it is
+/// stored, rendered or exported.
+fn redact_dependency(item: &mut Dependency) {
+    item.name = redact_dependency_text(&item.name);
+    item.version_req = redact_dependency_text(&item.version_req);
+    item.resolved_version = item.resolved_version.as_deref().map(redact_dependency_text);
+}
+
+fn url_userinfo_regex() -> &'static Regex {
+    static USERINFO: OnceLock<Regex> = OnceLock::new();
+    USERINFO.get_or_init(|| {
+        Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)([^/?#\s]+)@").expect("valid userinfo regex")
+    })
+}
+
+pub(crate) fn redact_dependency_text(value: &str) -> String {
+    if crate::detectors::line_contains_credential(value) {
+        return REDACTED.to_string();
+    }
+    url_userinfo_regex()
+        .replace_all(value, format!("${{1}}{REDACTED}@").as_str())
+        .into_owned()
+}
+
+/// True when a dependency string still holds URL credentials or a value the
+/// secret heuristics flag. The store refuses such rows.
+pub(crate) fn dependency_text_is_sensitive(value: &str) -> bool {
+    crate::detectors::line_contains_credential(value)
+        || url_userinfo_regex()
+            .captures_iter(value)
+            .any(|captures| &captures[2] != REDACTED)
 }
 
 fn parse_manifest(kind: ManifestKind, text: &str) -> Result<Vec<RawDep>, String> {
@@ -180,6 +224,35 @@ fn parse_manifest(kind: ManifestKind, text: &str) -> Result<Vec<RawDep>, String>
             Err("a lockfile is not a manifest".to_string())
         }
     }
+}
+
+/// `requirements-dev.txt`, `requirements/test.txt` and similar files declare
+/// development tooling even though the format has no scope field.
+fn development_requirements(kind: ManifestKind, path: &str, mut deps: Vec<RawDep>) -> Vec<RawDep> {
+    let lower = path.to_ascii_lowercase();
+    let development = kind == ManifestKind::PythonRequirements
+        && lower
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .skip_while(|word| *word != "requirements")
+            .any(|word| {
+                matches!(
+                    word,
+                    "dev"
+                        | "develop"
+                        | "development"
+                        | "test"
+                        | "tests"
+                        | "testing"
+                        | "lint"
+                        | "docs"
+                )
+            });
+    if development {
+        for dep in &mut deps {
+            dep.scope = "dev";
+        }
+    }
+    deps
 }
 
 fn parse_json_manifest(
@@ -585,14 +658,9 @@ fn loose_pin_findings(entries: &[Dependency], evidence: &mut Vec<Evidence>) -> V
         ));
         names.push(item.name.as_str());
     }
-    let runtime_unpinned = loose
-        .iter()
-        .any(|item| item.scope == "runtime" && item.version_req.trim().is_empty());
-    let severity = if runtime_unpinned {
-        Severity::Medium
-    } else {
-        Severity::Low
-    };
+    // Lockfiles usually pin the resolved versions; an open range is a
+    // reproducibility note, not a security issue.
+    let severity = Severity::Low;
     let mut description = format!(
         "{} declarations use an empty, wildcard, or open-ended version range (for example {}).",
         loose.len(),
@@ -719,6 +787,9 @@ fn unused_npm_findings(
         .iter()
         .filter(|item| item.direct && item.ecosystem == "npm" && item.scope == "runtime")
     {
+        if is_implicitly_used(&item.name) {
+            continue;
+        }
         let used = imports.iter().any(|specifier| {
             *specifier == item.name
                 || specifier
@@ -769,6 +840,32 @@ fn unused_npm_findings(
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Packages a framework, compiler or tool loads without an `import` in source:
+/// `next` runs from package scripts, `react-dom` is used by Next.js itself,
+/// type packages and linters are read by tooling.
+fn is_implicitly_used(name: &str) -> bool {
+    matches!(
+        name,
+        "next"
+            | "react"
+            | "react-dom"
+            | "typescript"
+            | "prettier"
+            | "tailwindcss"
+            | "postcss"
+            | "autoprefixer"
+            | "vite"
+            | "vitest"
+            | "jest"
+            | "ts-node"
+            | "nodemon"
+            | "sharp"
+    ) || name.starts_with("@types/")
+        || name.starts_with("eslint")
+        || name.starts_with("@vitejs/")
+        || name.starts_with("@tailwindcss/")
 }
 
 fn push_dependency_evidence(
@@ -910,6 +1007,51 @@ mod tests {
         facts.manifest = Some(kind);
         facts.manifest_text = Some(text.to_string());
         facts
+    }
+
+    #[test]
+    fn dependency_urls_never_keep_their_credentials() {
+        let npm = manifest_facts(
+            "package.json",
+            ManifestKind::Npm,
+            r#"{"dependencies": {
+  "private-lib": "git+https://x-access-token:s3cr3tvalue@github.com/o/r.git",
+  "token-lib": "git+https://ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/o/t.git",
+  "react": "^19.0.0"
+}}"#,
+        );
+        let pyproject = manifest_facts(
+            "pyproject.toml",
+            ManifestKind::PyProject,
+            "[project]\nname = \"demo\"\ndependencies = [\"lib @ git+https://user:tok3n@example.com/lib.git\"]\n",
+        );
+        let (evidence, findings, deps) = inventory(&[npm, pyproject]);
+
+        let mut all_text: Vec<String> = Vec::new();
+        for item in &deps {
+            all_text.push(item.name.clone());
+            all_text.push(item.version_req.clone());
+            all_text.extend(item.resolved_version.clone());
+        }
+        all_text.extend(evidence.iter().map(|item| item.observation.clone()));
+        all_text.extend(findings.iter().map(|item| item.description.clone()));
+        for text in &all_text {
+            for secret in ["s3cr3tvalue", "ghp_abcdefghij", "tok3n", "x-access-token:"] {
+                assert!(!text.contains(secret), "{text} leaks {secret}");
+            }
+            assert!(!dependency_text_is_sensitive(text), "{text}");
+        }
+        let private = deps.iter().find(|item| item.name == "private-lib").unwrap();
+        assert!(
+            private
+                .version_req
+                .contains("[REDACTED]@github.com/o/r.git")
+                || private.version_req == "[REDACTED]"
+        );
+        let lib = deps.iter().find(|item| item.name == "lib").unwrap();
+        assert!(lib.version_req.contains("[REDACTED]"));
+        let react = deps.iter().find(|item| item.name == "react").unwrap();
+        assert_eq!(react.version_req, "^19.0.0");
     }
 
     #[test]
@@ -1070,5 +1212,50 @@ tempfile = "3"
         let resolutions = collect_resolutions(&[facts], &mut evidence);
         assert!(resolutions.is_empty());
         assert!(evidence.is_empty());
+    }
+
+    #[test]
+    fn implicit_packages_are_not_reported_unused_and_open_ranges_are_low() {
+        let text = r#"{
+  "dependencies": {
+    "next": "14.2.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "zod": "*"
+  },
+  "devDependencies": { "@types/node": "^20", "eslint-config-next": "14" }
+}"#;
+        let manifest = manifest_facts("package.json", ManifestKind::Npm, text);
+        let mut page = facts_for("app/page.tsx", FactKind::Code, Some("TypeScript"), 5);
+        page.imports = vec!["next/link".to_string()];
+        let (evidence, findings, _) = inventory(&[manifest, page]);
+        let unused = findings
+            .iter()
+            .find(|finding| finding.rule_id == "dependency.possibly-unused")
+            .expect("zod is unused");
+        assert!(unused.description.contains("1 runtime declarations"));
+        assert!(evidence
+            .iter()
+            .all(|row| !row.observation.contains("imports react")));
+        let loose = findings
+            .iter()
+            .find(|finding| finding.rule_id == "dependency.loose-pin")
+            .expect("zod is unpinned");
+        assert_eq!(loose.severity, Severity::Low);
+    }
+
+    #[test]
+    fn requirements_named_for_development_are_dev_scope() {
+        let text = "pytest==8.2.0\nruff\n";
+        for (path, scope) in [
+            ("requirements-dev.txt", "dev"),
+            ("requirements/test.txt", "dev"),
+            ("requirements.txt", "runtime"),
+            ("requirements-latest.txt", "runtime"),
+        ] {
+            let facts = manifest_facts(path, ManifestKind::PythonRequirements, text);
+            let (_, _, deps) = inventory(&[facts]);
+            assert!(deps.iter().all(|dep| dep.scope == scope), "{path}");
+        }
     }
 }

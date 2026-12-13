@@ -44,6 +44,17 @@ const MAX_MANIFEST_LABEL_CHARS: usize = 96;
 
 const SECRET_OBSERVATION: &str = "Potential credential detected [REDACTED]";
 
+/// Confidence of a line or file that looks like a working credential.
+pub(crate) const SECRET_CONFIDENCE: f32 = 0.9;
+
+/// Confidence of a line whose only match is a Stripe test-mode key. Test keys
+/// cannot move money but still belong outside source control.
+pub(crate) const TEST_KEY_CONFIDENCE: f32 = 0.6;
+/// Confidence for a credential-shaped value inside a Rust `#[cfg(test)]`
+/// module: unit tests keep sample keys next to the code they test, so the
+/// finding layer treats these like a test file rather than shipped code.
+pub(crate) const TEST_CODE_CONFIDENCE: f32 = 0.65;
+
 /// Coarse classification of a discovered file. It decides which text
 /// heuristics are worth running, so an unknown extension is treated as opaque
 /// rather than assumed to be source code. This is a filename-level judgment,
@@ -603,9 +614,48 @@ fn is_secret_key_file_name(name: &str) -> bool {
 /// value that another pattern does not happen to match.
 pub(crate) fn line_contains_credential(line: &str) -> bool {
     embedded_secret_regex().is_match(line)
+        || stripe_test_key_regex().is_match(line)
         || literal_secret_assignment(line)
         || unquoted_secret_assignment(line)
+        || connection_string_password(line)
         || secret_assignment_regex().is_match(line)
+}
+
+/// Line-level credential confidence. Provider-shaped keys and plausible
+/// assignments report [`SECRET_CONFIDENCE`]; a line whose only match is a
+/// Stripe test-mode key reports [`TEST_KEY_CONFIDENCE`] so the finding layer
+/// can rank it lower. The matched value never leaves this function.
+fn line_secret_confidence(line: &str, env_file: bool, documentation: bool) -> Option<f32> {
+    let plausible_match = |regex: &Regex| {
+        regex
+            .find_iter(line)
+            .any(|found| is_plausible_secret_value(found.as_str()))
+    };
+    if plausible_match(embedded_secret_regex()) {
+        return Some(SECRET_CONFIDENCE);
+    }
+    if plausible_match(stripe_test_key_regex()) {
+        return Some(TEST_KEY_CONFIDENCE);
+    }
+    let assignment = (env_file && env_assignment_is_plausible(line, false))
+        || (!env_file && !documentation && env_assignment_is_plausible(line, true))
+        || literal_secret_assignment(line)
+        || unquoted_secret_assignment(line)
+        || connection_string_password(line);
+    assignment.then_some(SECRET_CONFIDENCE)
+}
+
+/// A real environment file. Templates such as `.env.example` are committed on
+/// purpose and are scanned as ordinary text with placeholder filtering.
+pub(crate) fn is_env_file_name(name: &str) -> bool {
+    let env_shaped = name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".env")
+        || name.contains(".env.");
+    env_shaped
+        && !name
+            .split('.')
+            .any(|part| matches!(part, "example" | "sample" | "template" | "dist" | "tpl"))
 }
 
 struct SecretDetector;
@@ -615,18 +665,16 @@ impl Detector for SecretDetector {
         let file = context.file;
         let name = file_name_lower(file);
         let is_key_file = is_secret_key_file_name(&name);
-        let is_env_file = name == ".env"
-            || name.starts_with(".env.")
-            || name.ends_with(".env")
-            || name.contains(".env.");
+        let is_env_file = is_env_file_name(&name);
+        let documentation = context.kind == FileKind::Documentation;
 
         if is_key_file {
-            return vec![secret_evidence(file, None)];
+            return vec![secret_evidence(file, None, SECRET_CONFIDENCE)];
         }
 
         let Some(text) = context.text() else {
             return if is_env_file {
-                vec![secret_evidence(file, None)]
+                vec![secret_evidence(file, None, SECRET_CONFIDENCE)]
             } else {
                 Vec::new()
             };
@@ -638,17 +686,20 @@ impl Detector for SecretDetector {
             return Vec::new();
         }
 
+        let rust = file.relative_path.ends_with(".rs");
+        let mut in_rust_tests = false;
         let mut evidence = Vec::new();
         for (index, line) in text.lines().enumerate() {
-            let matches = (is_env_file && env_assignment_is_plausible(line))
-                || embedded_secret_regex().is_match(line)
-                || literal_secret_assignment(line)
-                || unquoted_secret_assignment(line);
-            if !matches {
+            in_rust_tests |= rust && line.trim() == "#[cfg(test)]";
+            let Some(mut confidence) = line_secret_confidence(line, is_env_file, documentation)
+            else {
                 continue;
+            };
+            if in_rust_tests {
+                confidence = confidence.min(TEST_CODE_CONFIDENCE);
             }
             let line_number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            evidence.push(secret_evidence(file, Some(line_number)));
+            evidence.push(secret_evidence(file, Some(line_number), confidence));
             if evidence.len() >= MAX_EVIDENCE_PER_FILE {
                 break;
             }
@@ -657,7 +708,7 @@ impl Detector for SecretDetector {
         if evidence.is_empty() && is_env_file {
             // A .env file is itself a credential-bearing artifact even when no
             // line matches a known pattern.
-            evidence.push(secret_evidence(file, None));
+            evidence.push(secret_evidence(file, None, SECRET_CONFIDENCE));
         }
 
         evidence
@@ -752,14 +803,15 @@ fn resolve_git_dir(root: &Path) -> Option<PathBuf> {
 
     let pointer = read_bounded_prefix(&dot_git, MAX_GIT_POINTER_BYTES)?;
     let path = pointer.strip_prefix("gitdir:")?.trim();
-    if path.is_empty() {
-        return None;
+    let resolved = git_pointer_target(root, path)?;
+    // A link inside the root could still lead canonicalize to a share.
+    let mut current = root.to_path_buf();
+    for component in Path::new(path).components() {
+        current.push(component);
+        if is_link_metadata(&fs::symlink_metadata(&current).ok()?) {
+            return None;
+        }
     }
-    let resolved = if Path::new(path).is_absolute() {
-        PathBuf::from(path)
-    } else {
-        root.join(path)
-    };
     let root_canonical = fs::canonicalize(root).ok()?;
     let canonical = fs::canonicalize(resolved).ok()?;
     // A scan reads only the selected folder. Linked worktrees commonly keep
@@ -769,6 +821,22 @@ fn resolve_git_dir(root: &Path) -> Option<PathBuf> {
         return None;
     }
     validate_git_dir(&canonical)
+}
+
+/// Decides whether a `.git` pointer may be followed without touching the
+/// filesystem: canonicalizing a UNC pointer would make Windows connect to that
+/// share and offer the user's credentials. Only a plain relative path is kept.
+fn git_pointer_target(root: &Path, path: &str) -> Option<PathBuf> {
+    // Judged on the text with both separators so the rule is the same on every
+    // platform: no UNC or rooted path, no drive or stream colon, no `..`.
+    if path.is_empty()
+        || path.starts_with(['/', '\\'])
+        || path.contains(':')
+        || path.split(['/', '\\']).any(|part| part == "..")
+    {
+        return None;
+    }
+    resolved_path(root, path)
 }
 
 fn validate_git_dir(git_dir: &Path) -> Option<PathBuf> {
@@ -903,12 +971,12 @@ fn make_evidence(
     }
 }
 
-fn secret_evidence(file: &DiscoveredFile, line: Option<u32>) -> Evidence {
+fn secret_evidence(file: &DiscoveredFile, line: Option<u32>, confidence: f32) -> Evidence {
     let site = match line {
         Some(line) => EvidenceSite::at_line(file, line, "secret.detect"),
         None => EvidenceSite::of(file, "secret.detect"),
     };
-    make_evidence("secret", SECRET_OBSERVATION, site.redacted(), 0.9)
+    make_evidence("secret", SECRET_OBSERVATION, site.redacted(), confidence)
 }
 
 fn git_evidence(observation: String) -> Evidence {
@@ -951,24 +1019,101 @@ fn parent_relative(relative_path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Files a runtime or framework loads by convention rather than through an
+/// import: `src/main.tsx`, Next.js `app/**/page.tsx`, SvelteKit `+page`,
+/// Remix `app/routes/**`, Expo Router `_layout`, and similar.
 fn is_conventional_entrypoint(relative_path: &str) -> bool {
-    matches!(
+    if matches!(
         relative_path,
         "main.rs"
             | "src/main.rs"
             | "index.ts"
-            | "src/index.ts"
-            | "src/main.ts"
+            | "index.tsx"
             | "index.js"
+            | "index.jsx"
+            | "src/index.ts"
+            | "src/index.tsx"
             | "src/index.js"
+            | "src/index.jsx"
+            | "src/main.ts"
+            | "src/main.tsx"
+            | "src/main.js"
+            | "src/main.jsx"
             | "app.py"
             | "src/app.py"
             | "main.py"
             | "src/main.py"
+            | "app/main.py"
             | "manage.py"
+            | "wsgi.py"
+            | "asgi.py"
             | "main.go"
             | "cmd/main.go"
-    )
+    ) {
+        return true;
+    }
+    let lower = relative_path.to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split('/').collect();
+    let Some((file_name, directories)) = segments.split_last() else {
+        return false;
+    };
+    let Some((stem, extension)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    // Python and Go programs start from these names at any depth.
+    if matches!(
+        *file_name,
+        "main.py" | "__main__.py" | "manage.py" | "wsgi.py" | "asgi.py" | "main.go"
+    ) {
+        return true;
+    }
+    if !matches!(
+        extension,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "svelte" | "vue"
+    ) {
+        return false;
+    }
+    let under = |name: &str| directories.contains(&name);
+    // SvelteKit route files, wherever the routes folder lives.
+    if stem.starts_with("+page") || stem.starts_with("+layout") || stem.starts_with("+server") {
+        return true;
+    }
+    // Expo Router and React Navigation layout files.
+    if stem == "_layout" || stem == "+html" || stem == "+not-found" {
+        return true;
+    }
+    // Next.js middleware and instrumentation live at the project or src root.
+    if matches!(stem, "middleware" | "instrumentation")
+        && (directories.is_empty() || directories == ["src"])
+    {
+        return true;
+    }
+    // Next.js App Router special files.
+    if under("app")
+        && matches!(
+            stem,
+            "page"
+                | "layout"
+                | "route"
+                | "loading"
+                | "error"
+                | "global-error"
+                | "not-found"
+                | "template"
+                | "default"
+                | "opengraph-image"
+                | "sitemap"
+                | "robots"
+        )
+    {
+        return true;
+    }
+    // Next.js Pages Router, Nuxt pages and Remix routes: every file is a route.
+    if under("pages") || (under("app") && under("routes")) {
+        return true;
+    }
+    // Remix and React Router framework entry files.
+    matches!(stem, "root" | "entry.client" | "entry.server") && directories.last() == Some(&"app")
 }
 
 fn read_text(root: &Path, file: &DiscoveredFile) -> Option<String> {
@@ -1159,28 +1304,46 @@ fn marker_regex() -> &'static Regex {
 fn secret_assignment_regex() -> &'static Regex {
     static SECRET: OnceLock<Regex> = OnceLock::new();
     SECRET.get_or_init(|| {
-        Regex::new(r"^\s*(?:export\s+)?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*\s*=")
-            .expect("valid secret assignment regex")
+        Regex::new(
+            r"^\s*(?:(?:export|ENV|ARG)\s+)?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*\s*=",
+        )
+        .expect("valid secret assignment regex")
     })
 }
 
 /// An `.env` line is only a line-level credential when its value is a
 /// plausible literal. The file itself remains credential-bearing even when
 /// every value is a placeholder, so the file-level fallback still applies.
-fn env_assignment_is_plausible(line: &str) -> bool {
+///
+/// `strict` is used outside environment files, where an uppercase constant is
+/// often a limit, a URL or a call (`MAX_TOKENS = 4096`, `os.getenv(...)`).
+fn env_assignment_is_plausible(line: &str, strict: bool) -> bool {
     if !secret_assignment_regex().is_match(line) {
         return false;
     }
     let Some((_, value)) = line.split_once('=') else {
         return false;
     };
-    let value = value
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .trim_matches(|character| character == '"' || character == '\'');
-    !value.is_empty() && is_plausible_secret_value(value)
+    let raw = value.split('#').next().unwrap_or_default().trim();
+    let quoted = raw.len() >= 2
+        && (raw.starts_with('"') && raw.ends_with('"')
+            || raw.starts_with('\'') && raw.ends_with('\''));
+    let value = raw.trim_matches(|character| character == '"' || character == '\'');
+    if value.is_empty() || !is_plausible_secret_value(value) {
+        return false;
+    }
+    if !strict {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    value.chars().count() >= 8
+        && !value.chars().all(|character| character.is_ascii_digit())
+        && !lower.starts_with("http://")
+        && !lower.starts_with("https://")
+        && !value.starts_with('/')
+        && !value.starts_with("./")
+        && !matches!(lower.as_str(), "true" | "false" | "null" | "none")
+        && (quoted || !value.contains(['(', '[', '{', ' ']))
 }
 
 /// High-signal credential shapes that are recognisable without an assignment.
@@ -1196,6 +1359,10 @@ fn embedded_secret_regex() -> &'static Regex {
             r"|xox[abprse]-[A-Za-z0-9-]{10,}",
             r"|xapp-[A-Za-z0-9-]{10,}",
             r"|(?:sk|rk)_live_[0-9A-Za-z]{16,}",
+            r"|sk-ant-api\d\d-[A-Za-z0-9_-]{32,}",
+            r"|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}",
+            r"|sbp_[0-9a-f]{40}",
+            r"|sb_secret_[A-Za-z0-9_-]{20,}",
             r"|AIza[0-9A-Za-z_-]{35}",
             r"|GOCSPX-[A-Za-z0-9_-]{20,}",
             r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
@@ -1209,30 +1376,50 @@ fn embedded_secret_regex() -> &'static Regex {
     })
 }
 
+/// Stripe test-mode keys. Reported separately so they rank below live keys.
+fn stripe_test_key_regex() -> &'static Regex {
+    static TEST_KEY: OnceLock<Regex> = OnceLock::new();
+    TEST_KEY.get_or_init(|| {
+        Regex::new(r"(?:sk|rk)_test_[0-9A-Za-z]{16,}").expect("valid stripe test key regex")
+    })
+}
+
+/// `Password=...;` inside an ADO.NET or ODBC style connection string.
+fn connection_string_password(line: &str) -> bool {
+    static PASSWORD: OnceLock<Regex> = OnceLock::new();
+    let regex = PASSWORD.get_or_init(|| {
+        Regex::new(r#"(?i)(?:^|[;"'\s])(?:password|pwd)\s*=\s*(?P<value>[^;"'\s]+)\s*;"#)
+            .expect("valid connection string regex")
+    });
+    regex.captures_iter(line).any(|captures| {
+        captures
+            .name("value")
+            .is_some_and(|value| is_plausible_secret_value(value.as_str()))
+    })
+}
+
 /// A quoted literal assigned to a credential-like name. The value itself is
 /// never captured into evidence; it only decides whether the line is reported.
+/// The name may itself be quoted, as in a JSON object or a Python dict.
 fn literal_secret_assignment(line: &str) -> bool {
     static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
     let regex = ASSIGNMENT.get_or_init(|| {
         Regex::new(concat!(
             r#"(?i)(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?key"#,
-            r#"|client[_-]?secret|private[_-]?key)\s*[:=]\s*(?P<value>"[^"\r\n]{8,}"|'[^'\r\n]{8,}')"#
+            r#"|client[_-]?secret|private[_-]?key)(?:[_-]?(?:key|base))?["']?\s*[:=]\s*"#,
+            r#"(?P<value>"[^"\r\n]{8,}"|'[^'\r\n]{8,}')"#
         ))
         .expect("valid literal secret regex")
     });
-    let Some(captures) = regex.captures(line) else {
-        return false;
-    };
-    captures
-        .name("value")
-        .map(|value| {
+    regex.captures_iter(line).any(|captures| {
+        captures.name("value").is_some_and(|value| {
             is_plausible_secret_value(
                 value
                     .as_str()
                     .trim_matches(|character| character == '"' || character == '\''),
             )
         })
-        .unwrap_or(false)
+    })
 }
 
 /// Unquoted YAML/TOML/`.ini` style assignments, such as `db_password: hunter2`.
@@ -1276,11 +1463,14 @@ fn is_plausible_secret_value(value: &str) -> bool {
         "xxxx",
         "redacted",
         "****",
+        "...",
+        "replace_me",
+        "replace-me",
     ];
     if PLACEHOLDERS.iter().any(|marker| lower.contains(marker)) {
         return false;
     }
-    if matches!(value.chars().next(), Some('$' | '%' | '!')) {
+    if matches!(value.chars().next(), Some('$' | '%' | '!' | '{')) {
         return false;
     }
     value.chars().count() >= 12
@@ -1578,7 +1768,7 @@ mod tests {
     #[test]
     fn embedded_provider_credentials_in_source_are_redacted() {
         let content = concat!(
-            "const aws = \"AKIAIOSFODNN7EXAMPLE\";\n",
+            "const aws = \"AKIAZ3QWERTYUIOP7ABC\";\n",
             "const github = \"ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAA\";\n",
             "const stripe = \"sk_live_BBBBBBBBBBBBBBBBBBBB\";\n",
             "const jwt = \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlLWRlbW8\";\n",
@@ -1604,7 +1794,7 @@ mod tests {
             assert_eq!(secret.observation, SECRET_OBSERVATION);
             let debug = format!("{secret:?}");
             for fragment in [
-                "AKIAIOSFODNN7EXAMPLE",
+                "AKIAZ3QWERTYUIOP7ABC",
                 "ghp_",
                 "sk_live_",
                 "eyJhbGci",
@@ -1732,7 +1922,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("many.ts");
         let mut content = "// TODO fix this\n".repeat(200);
-        content.push_str("const aws = \"AKIAIOSFODNN7EXAMPLE\";\n");
+        content.push_str("const aws = \"AKIAZ3QWERTYUIOP7ABC\";\n");
         std::fs::write(&path, content).unwrap();
         let file = DiscoveredFile {
             relative_path: "many.ts".to_string(),
@@ -1877,6 +2067,29 @@ mod tests {
         assert_eq!(evidence[0].observation, "Git activity count: 1");
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn git_pointer_rejects_shares_absolute_and_parent_paths_before_any_io() {
+        let root = Path::new("/no/such/relic-root");
+        for pointer in [
+            "\\\\attacker\\share\\x",
+            "//attacker/share/x",
+            "C:\\x",
+            "C:/x",
+            "/abs/git",
+            "\\abs\\git",
+            "../outside",
+            "nested/../../outside",
+            "..\\outside",
+            "",
+        ] {
+            assert_eq!(git_pointer_target(root, pointer), None, "{pointer:?}");
+        }
+        assert_eq!(
+            git_pointer_target(root, "modules/sub"),
+            Some(root.join("modules/sub"))
+        );
     }
 
     #[test]
@@ -2138,6 +2351,120 @@ mod tests {
             let manifest = evidence_with_rule(&evidence, "manifest.detect");
             assert_eq!(manifest.observation, expected);
             std::fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    fn secret_lines(path: &str, content: &str) -> Vec<(u32, f32)> {
+        let (root, file) = temp_source(path, content);
+        let evidence = detect_all(&file, &root);
+        std::fs::remove_dir_all(&root).ok();
+        let debug = format!("{evidence:?}");
+        for fragment in [
+            "FAKEfake",
+            "dockersecret",
+            "fake8x7",
+            "Pa55w0rd",
+            "abcd1234",
+        ] {
+            assert!(!debug.contains(fragment), "leaked {fragment}");
+        }
+        evidence
+            .iter()
+            .filter(|item| item.rule_id == "secret.detect")
+            .map(|item| (item.line_start.unwrap_or(0), item.confidence))
+            .collect()
+    }
+
+    #[test]
+    fn ai_provider_and_framework_keys_are_detected() {
+        let content = concat!(
+            "export const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })\n",
+            "const a = 'sk-proj-FAKEfakeFAKEfakeFAKEfakeFAKEfake1234'\n",
+            "const b = \"sk-ant-api03-FAKEfakeFAKEfakeFAKEfakeFAKEfake1234\"\n",
+            "const d = 'sb_secret_FAKEfakeFAKEfakeFAKEfake'\n",
+            "SECRET_KEY = 'django-insecure-fake8x7!k2m'\n",
+            "config = {\"client_secret\": \"abcd1234efgh5678\"}\n",
+            "const conn = \"Server=db;Database=app;User Id=sa;Password=Pa55w0rdFake;\"\n",
+            "MAX_TOKENS = 4096\n",
+            "SECRET_KEY = os.getenv(\"SECRET_KEY\")\n",
+        );
+        let lines = secret_lines("src/keys.ts", content);
+        let reported: Vec<u32> = lines.iter().map(|(line, _)| *line).collect();
+        assert_eq!(reported, vec![2, 3, 4, 5, 6, 7], "{lines:?}");
+        assert!(lines
+            .iter()
+            .all(|(_, confidence)| *confidence == SECRET_CONFIDENCE));
+    }
+
+    #[test]
+    fn values_inside_a_rust_test_module_are_marked_as_test_code() {
+        let content = concat!(
+            "const KEY: &str = \"sk-proj-FAKEfakeFAKEfakeFAKEfakeFAKEfake1234\";\n",
+            "#[cfg(test)]\n",
+            "mod tests {\n",
+            "    const SAMPLE: &str = \"sk-proj-FAKEfakeFAKEfakeFAKEfakeFAKEfake5678\";\n",
+            "}\n",
+        );
+        assert_eq!(
+            secret_lines("src/lib.rs", content),
+            vec![(1, SECRET_CONFIDENCE), (4, TEST_CODE_CONFIDENCE)]
+        );
+    }
+
+    #[test]
+    fn dockerfile_env_and_arg_assignments_are_detected() {
+        let content =
+            "FROM node:20\nENV SECRET_KEY=dockersecretvalue123\nARG NPM_TOKEN\nENV PORT=3000\n";
+        assert_eq!(
+            secret_lines("Dockerfile", content),
+            vec![(2, SECRET_CONFIDENCE)]
+        );
+    }
+
+    #[test]
+    fn templates_and_documented_example_keys_are_not_credentials() {
+        let template =
+            "STRIPE_SECRET_KEY=sk_test_...\nOPENAI_API_KEY=\nAPI_TOKEN=your_token_here\n";
+        assert!(secret_lines(".env.example", template).is_empty());
+        assert!(secret_lines("config/.env.sample", template).is_empty());
+        assert!(secret_lines(
+            "docs/setup.md",
+            "Example AWS key format: AKIAIOSFODNN7EXAMPLE\n"
+        )
+        .is_empty());
+        assert!(is_env_file_name(".env.local"));
+        assert!(is_env_file_name("prod.env"));
+        assert!(!is_env_file_name(".env.example"));
+        assert!(!is_env_file_name(".env.template"));
+    }
+
+    #[test]
+    fn framework_route_files_are_entry_points() {
+        for path in [
+            "src/main.tsx",
+            "src/index.jsx",
+            "app/page.tsx",
+            "app/dashboard/layout.tsx",
+            "src/app/api/chat/route.ts",
+            "app/not-found.tsx",
+            "pages/index.tsx",
+            "pages/api/users.ts",
+            "middleware.ts",
+            "src/routes/+page.svelte",
+            "app/routes/_index.tsx",
+            "app/root.tsx",
+            "app/_layout.tsx",
+            "pyapp/main.py",
+            "cmd/server/main.go",
+        ] {
+            assert!(is_conventional_entrypoint(path), "{path}");
+        }
+        for path in [
+            "src/components/Header.tsx",
+            "app/components/Card.tsx",
+            "lib/middleware.ts",
+        ] {
+            assert!(!is_conventional_entrypoint(path), "{path}");
         }
     }
 }

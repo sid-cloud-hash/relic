@@ -1,12 +1,13 @@
 # RE.LIC — Usage Guide
 
-**RE.LIC** is a local-first desktop app for *product archaeology*. Point it at a
-project folder on your machine; it inspects the source **read-only** — never
-executing code, scripts, hooks, or network calls — and produces an
-evidence-backed report of what the product was, what it can do, and what could
-be resurrected from it.
+**RE.LIC** is a local, read-only code health check. Point it at a project
+folder on your machine, including an app built quickly with AI coding tools; it
+inspects the source **read-only** — never executing code, scripts, hooks, or
+network calls — and produces an evidence-backed health report: security
+concerns such as possible leaked credentials, testing gaps, dependencies,
+technical debt and architecture, with a fix-it plan.
 
-Everything — scans, evidence, artifacts, settings — stays on your device.
+Everything — scans, evidence, saved reports, settings — stays on your device.
 No account. No cloud. No remote AI.
 
 ---
@@ -28,13 +29,12 @@ npm install
 npm run tauri dev
 ```
 
-The RE.LIC window opens. Choose **Excavate a folder**, read and confirm the
-consent screen, optionally list folders or files to skip, pick a local project
-directory, and wait for the scan stages to finish. The report, opportunity
-graph, and resurrection plan follow.
+The RE.LIC window opens. Choose **Scan a folder**, read the **New scan**
+screen, optionally list folders or files to skip, pick a local project
+directory, and wait for the scan to finish. The health report follows.
 
-With no project at hand, choose **Open demo specimen**. Demo data is structured
-sample content — it never reads a folder and is labeled `DEMO SPECIMEN`
+With no project at hand, choose **View a sample report**. Sample data is
+structured content — it never reads a folder and is labeled `SAMPLE DATA`
 everywhere it appears.
 
 > `npm run dev` alone starts the browser preview, but Tauri commands are not
@@ -71,54 +71,66 @@ Last updated **2026-11-10**.
 | Severity-ranked, evidence-linked report with recommendations and explicit limits | Working |
 | Rules → findings, capabilities, opportunities, graph, resurrection | Working |
 | Ten Tauri commands: select, scan, cancel, get, list, delete, demo, export Markdown, get/save preferences | Working |
-| Vault dashboard with per-artifact finding counts, search, sort, and delete confirmation | Working |
+| Saved reports with per-report finding counts, search, sort, Rescan, and delete confirmation | Working |
 | Report outline, finding/dependency filters, evidence index, and capped rendering | Working |
 | Markdown report export through the native save dialog | Working |
 | Settings for default exclusions and reduced motion, stored locally | Working |
 | Skip link, focus management, keyboard-operable controls, live announcements | Working |
-| Consent gate, artifact vault, excavation progress, cancellation | Working |
-| Artifact report with evidence disclosure | Working |
-| Custom SVG seven-layer opportunity graph | Working |
-| Resurrection plan with demo labeling | Working |
+| New scan screen, saved reports, scan progress, cancellation | Working |
+| Health report with summary, fix-it plan, leaked-credential list, and evidence disclosure | Working |
+| Custom SVG Idea map (Product ideas, experimental) | Working |
+| Product idea plan with sample-data labeling | Working |
 | Windows installer and standalone executable | Working (unsigned; no auto-update) |
 | WebdriverIO E2E journey | Skeleton present; not yet run here |
 
 ### What the current UI actually is
 
 A complete local MVP. The shell keeps a skip link, header, breadcrumbs, and
-Settings reachable from every view. Home offers folder excavation, the demo
-specimen, and a vault with per-artifact finding counts, source-name search,
-sorting, loading and empty states, and deletion after inline confirmation; full
-reports are fetched only when an entry is opened. Consent states the local-only
-limits before any read, validates exclusions field by field, shows removable
-chips, and pre-fills saved defaults. Excavation shows only the stages the
-backend reports: discovery stays indeterminate, analysis becomes determinate
-once the file total is known, and `Cancel scan` stops the walk between entries.
-A failed scan offers `Retry scan` and `Choose another folder`. The report starts
-with severity counts, a recommended next step, and an in-page section outline,
-then shows collapsible sections for identity, anatomy, capabilities, dormancy,
-signals, opportunities, intelligence, and security concerns. Findings carry
-severity, claim type, confidence, a recommendation, and a `Show evidence`
-disclosure with relative path, line range, observation, redaction status, and
-rule ID. Finding and dependency groups support text search, severity filters,
-and 50-row paging. `Export Markdown` saves the stored redacted artifact through
-the native dialog. The graph is a hand-built SVG with keyboard-operable node
-buttons; selecting a product node opens its resurrection plan, and plan
-navigation uses the same opportunity selection. A closing section lists what
-the report cannot verify — for example, whether the code runs, whether tests
-pass, or whether a dependency has known vulnerabilities.
+Settings reachable from every view. Home offers **Scan a folder**, **View a
+sample report**, and **Saved reports** with per-report finding counts,
+search, sorting, loading and empty states, **Rescan** on every row, and
+deletion after inline confirmation; full reports are fetched only when an entry
+is opened. The **New scan** screen states the local-only limits before any
+read, notes that dependency and build folders (`node_modules`, `.git`, `dist`,
+`build`, `.venv` and similar) are always skipped, offers chips for other
+folders people often skip, validates entries field by field, and pre-fills
+saved defaults. The scanning screen shows only the stages the backend reports:
+discovery stays indeterminate, analysis becomes determinate once the file
+total is known, and `Cancel scan` stops the walk between entries. A failed scan
+explains what to do next; `Retry scan` appears only when retrying can help,
+beside `Choose another folder`. Dropping a folder on the window starts a scan
+with your skip list; a drop during a scan shows "A scan is already running."
+
+The health report opens with a summary: a 0–100 health score (Good, Needs
+work or At risk), health signals, the top issues with a link to each in the
+report, and a fix-it plan with a Fix-it SPEC prompt to copy into an AI coding
+tool. A partial scan shows a banner. Sections follow in the order to act on
+them: Security concerns (possible leaked credentials listed first, by location
+with the `[REDACTED]` marker only), Testing, Dependencies, Maintainability &
+technical debt, Architecture & technology, Other notes, and All
+recommendations. What the app does, Recent activity, Measurements, Identity
+and Scan coverage start collapsed, followed by "What this report can’t check"
+— for example, whether the code runs, whether tests pass, or whether a
+dependency has known vulnerabilities. Findings carry an impact level, a label
+(Found in code, Inferred, Educated guess or Suggestion), a High, Medium or Low
+confidence, a recommendation, and a `Show evidence` disclosure with relative
+path, line range and observation. Finding and dependency groups support text
+search, impact filters, and 50-row paging. **Rescan** and `Export Markdown`
+sit in the report header. **Product ideas (experimental)** is collapsed at
+the end, with idea cards, a keyboard-operable Idea map and a plan per idea.
 
 ---
 
 ## How a scan works
 
-1. **Consent gate.** You pick a local source folder. RE.LIC reads only that
+1. **New scan.** You pick a local source folder. RE.LIC reads only that
    folder. It never runs your code, package scripts, Git hooks, or any network
    request. The optional skip list accepts up to 32 paths relative to the
    chosen folder (for example `node_modules` or `dist/generated`); absolute
    paths and dot segments are rejected, and the list applies to the current
-   scan. The consent screen pre-fills default exclusions saved in Settings.
-2. **Excavation.** A bounded walk classifies files and detects evidence:
+   scan. Dependency and build folders are always skipped. The New scan screen
+   pre-fills default skip entries saved in Settings.
+2. **Scanning.** A bounded walk classifies files and detects evidence:
    manifests, language, entry points, tests, docs, markers, Git activity, and
    potential credentials. Classification runs before any text read: code,
    documentation, manifests, tests, and small data files may be read, while
@@ -126,34 +138,38 @@ pass, or whether a dependency has known vulnerabilities.
    evidence. Limits: 5,000 files, 1 MiB per file, 64 KiB of text inspected per
    file, 64 MiB total, depth 32, 50,000 directory entries, and 30 seconds.
    Evidence is capped at 64 items per file and 5,000 per scan. Hitting a limit, or failing to read an entry, marks
-   the artifact `partial` instead of failing silently. Symlinks, junctions, and
+   the report `partial` instead of failing silently, and the report shows a
+   partial-scan banner. Symlinks, junctions, and
    other reparse points are skipped; a `.git` pointer that resolves outside the
    selected folder is ignored. The work runs on a blocking worker, the renderer
    receives path-free discovery and analysis counts, and `Cancel scan` stops
    the walk between entries. A scan cancelled before it commits saves nothing;
-   one whose cancel arrives after the final check may remain in the vault.
-3. **Vault.** Each real scan becomes an immutable artifact in a local SQLite
+   one whose cancel arrives after the final check may remain in Saved reports.
+3. **Saved reports.** Each real scan becomes an immutable report in a local SQLite
    database. The schema is versioned (`user_version`); upgrades run as
-   sequential, additive transactions, so an existing vault keeps its rows and
+   sequential, additive transactions, so existing reports are kept and
    gains new indexes without a rebuild. The schema cascades dependent rows when
-   a source is removed. Vault rows can be deleted after an inline confirmation;
+   a source is removed. Saved reports can be deleted after an inline confirmation;
    this removes the saved scan from the database and never touches the scanned
    folder. A folder with no files is saved with status `empty`; the report
    states that no files were found.
-4. **Report.** Every conclusion is a typed claim — `ObservedFact`,
-   `InferredInsight`, `Hypothesis`, or `Recommendation` — and every capability,
-   finding, and opportunity links to one or more **evidence IDs** you can
-   inspect. Nothing is asserted without a source. Measured values (file sizes,
-   line counts, test/file ratios, dependency declarations, entry points) are
-   `ObservedFact`; framework, layering, and dead-code judgments are
-   `InferredInsight` and say what they were inferred from. Findings are sorted
-   by severity and then confidence; each carries a recommendation.
-5. **Capability graph.** A custom SVG visualization (no graph library) across
-   repository, capability, problem, audience, product, monetization, and
-   resurrection layers.
-6. **Resurrection.** Select a product node or an opportunity to follow an
-   evidence-linked plan for bringing the product back.
-7. **Demo mode.** The demo artifact is static, in-memory sample data. It never
+4. **Health report.** Every conclusion is labeled **Found in code**,
+   **Inferred**, **Educated guess** or **Suggestion**, and every feature,
+   finding and product idea links to evidence you can inspect. Nothing is
+   asserted without a source. Measured values (file sizes, line counts,
+   test/file ratios, dependency declarations, entry points) are found in code;
+   framework, layering, and dead-code judgments are inferred and say what they
+   were inferred from. Findings are sorted by impact and then confidence; each
+   carries a recommendation. Possible leaked credentials keep the health score
+   below Good until they are gone.
+5. **Rescan.** Choose **Rescan** on a saved report or in the report header.
+   Within a session RE.LIC reuses the folder you chose; otherwise it asks you
+   to choose the folder again, because it never stores folder paths. The new
+   report compares itself with the previous scan.
+6. **Product ideas (experimental).** A collapsed section with idea cards, an
+   Idea map (a custom SVG, no graph library) and an evidence-linked plan for
+   each idea.
+7. **Sample report.** The sample report is static, in-memory data. It never
    routes through a scan, is never persisted as user data, and never implies
    your code was analyzed.
 
@@ -161,12 +177,12 @@ pass, or whether a dependency has known vulnerabilities.
 
 - **Export Markdown.** Open a report and choose `Export Markdown`. The native
   save dialog suggests a bounded name such as `relic-my-project-2026-11-10.md`;
-  you choose the folder and may rename it. Rust writes the file from the stored
-  artifact, so the export contains the same redacted evidence as the report. It
-  does not re-read the folder, include file bodies, or include the graph. A
+  you choose the folder and may rename it. Rust writes the file from the saved
+  report, so the export contains the same redacted evidence as the report. It
+  does not re-read the folder, include file bodies, or include the Idea map. A
   cancelled dialog writes nothing. The report announces `Report exported as
   <name>.` or a save error.
-- **Settings.** Choose `Settings` in the header. Default exclusions are one
+- **Settings.** Choose `Settings` in the header. Default skip entries are one
   entry per line (up to 32, 128 characters each); entries must be relative
   paths without backslashes, drive letters, `.`/`..` segments, or control
   characters, and invalid or duplicate entries are identified before saving.
@@ -297,7 +313,7 @@ network directly.
 - No raw secrets anywhere in evidence, errors, or logs — redacted markers only.
 - No absolute source paths in evidence, errors, or the UI.
 - No GitHub, Supabase, Hugging Face, or any remote endpoint in the MVP.
-- Markdown export writes only the redacted artifact already in the vault, and
+- Markdown export writes only the redacted report already saved on this PC, and
   only after you choose a destination in the native save dialog.
 - No vulnerability database and no vulnerability verdicts; security findings
   are pattern matches for you to review.

@@ -18,7 +18,7 @@ beforeEach(() => {
 describe("SourceConsent", () => {
   it("states that source code remains local before excavation", () => {
     render(<SourceConsent onConfirm={vi.fn()} />);
-    expect(screen.getByText(/source code remains on this device/i)).toBeVisible();
+    expect(screen.getByText(/your code stays on this PC/i)).toBeVisible();
     expect(screen.getByRole("button", { name: /select folder/i })).toBeEnabled();
   });
 
@@ -129,9 +129,9 @@ describe("SourceConsent", () => {
   it("adds and removes a common exclusion chip without duplicates", () => {
     render(<SourceConsent onConfirm={vi.fn()} />);
 
-    const chip = screen.getByRole("button", { name: "node_modules" });
+    const chip = screen.getByRole("button", { name: "examples" });
     fireEvent.click(chip);
-    expect(screen.getByLabelText(/skip folders or files/i)).toHaveValue("node_modules");
+    expect(screen.getByLabelText(/skip folders or files/i)).toHaveValue("examples");
     expect(chip).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(chip);
@@ -164,5 +164,27 @@ describe("SourceConsent", () => {
 
     expect(await screen.findByRole("status")).toHaveTextContent(/couldn’t be opened/i);
     expect(document.body.textContent).not.toMatch(/C:\\|\/Users\//);
+  });
+
+  it("explains which folders are always skipped instead of offering them as chips", () => {
+    render(<SourceConsent onConfirm={vi.fn()} />);
+
+    expect(
+      screen.getByText(/dependency and build folders \(node_modules, \.git, dist, build, \.venv and similar\) are always skipped/i)
+    ).toBeVisible();
+    for (const name of ["node_modules", ".git", "dist", "build", "target", ".venv"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
+  it("asks for another folder when the picker returns an unsupported source", async () => {
+    selectSourceDirectory.mockRejectedValue({ code: "UnsupportedSource" });
+    render(<SourceConsent onConfirm={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
+
+    expect(
+      await screen.findByText("That folder can’t be scanned. Choose another one.")
+    ).toBeVisible();
   });
 });

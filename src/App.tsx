@@ -9,14 +9,15 @@ import type {
   ScanProgressDto
 } from "./app/model";
 import { tauriApi } from "./app/tauri";
-import { DemoBadge } from "./components/DemoBadge";
 import { ArtifactReport } from "./features/artifact/ArtifactReport";
 import { ExcavationScreen, type ExcavationState } from "./features/excavation/ExcavationScreen";
 import { SourceConsent } from "./features/excavation/SourceConsent";
-import { OpportunityGraph } from "./features/graph/OpportunityGraph";
 import { HomeScreen } from "./features/home/HomeScreen";
 import { ResurrectionPlan } from "./features/resurrection/ResurrectionPlan";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
+import { parseExclusions } from "./lib/exclusions";
+
+export const THEME_CACHE_KEY = "relic-theme";
 
 export type AppView =
   | { kind: "home" }
@@ -58,8 +59,14 @@ export default function App() {
   const [diffResult, setDiffResult] = useState<{
     artifactId: string;
     diff: ArtifactDiff | null;
+    failed: boolean;
   } | null>(null);
   const [sourceTokens, setSourceTokens] = useState<Map<string, string>>(() => new Map());
+  // The skip list typed on the New scan screen; null until edited, so the
+  // saved defaults apply. Dropped folders and rescans use it too.
+  const [skipText, setSkipText] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const dropHandler = useRef<(token: string) => void>(() => undefined);
   const openRequest = useRef(0);
   const scanRequest = useRef(0);
   const vaultRequest = useRef(0);
@@ -80,7 +87,7 @@ export default function App() {
       })
       .catch(() => {
         if (active && request === vaultRequest.current) {
-          setVaultError("The local artifact vault couldn’t be read.");
+          setVaultError("Saved reports couldn’t be read.");
           setVaultLoading(false);
         }
       });
@@ -115,9 +122,19 @@ export default function App() {
       ? "true"
       : "false";
     document.documentElement.dataset.theme = preferences.theme;
-  }, [preferences.reduceMotion, preferences.theme]);
+    if (preferenceState !== "loading") {
+      try {
+        window.localStorage.setItem(THEME_CACHE_KEY, preferences.theme);
+      } catch {
+        // The cache only avoids a flash on start-up.
+      }
+    }
+  }, [preferences.reduceMotion, preferences.theme, preferenceState]);
+
+  const skipEntries = () => parseExclusions(skipText ?? preferences.defaultExclusions.join("\n"));
 
   const startScan = (sourceToken: string, exclusions: string[] = []) => {
+    setScanNotice(null);
     const request = scanRequest.current + 1;
     scanRequest.current = request;
     openRequest.current += 1;
@@ -170,31 +187,41 @@ export default function App() {
       });
   };
 
+  const scanRunning = view.kind === "excavating" && excavation.kind === "running";
+
+  // Keeps the poller below on the latest state without restarting its timer.
+  useEffect(() => {
+    dropHandler.current = (token) => {
+      if (scanRunning) {
+        // Taking the token clears the staged drop, so it is simply discarded.
+        setScanNotice("A scan is already running.");
+        return;
+      }
+      startScan(token, skipEntries());
+    };
+  });
+
   // A dropped folder is staged in Rust. Polling is the only way the renderer
   // learns about it, and it receives an opaque token rather than the path.
+  // shortcut: drops of a file or several folders are ignored in Rust without a
+  // signal, so no "Drop one folder" notice is possible; add one if Rust reports it.
   useEffect(() => {
-    if (view.kind === "excavating") {
-      return;
-    }
     let active = true;
-    const poll = () => {
+    const timer = window.setInterval(() => {
       tauriApi
         .takeDroppedSource()
         .then((token) => {
           if (active && token) {
-            startScan(token, preferences.defaultExclusions);
+            dropHandler.current(token);
           }
         })
         .catch(() => undefined);
-    };
-    const timer = window.setInterval(poll, 900);
+    }, 900);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-    // `view.kind` restarts polling when a scan view ends; preferences feed the
-    // default exclusions for the dropped scan.
-  }, [view.kind, preferences.defaultExclusions]);
+  }, []);
 
   const activeArtifact =
     view.kind === "artifact" || view.kind === "resurrection" ? view.artifact : null;
@@ -204,12 +231,14 @@ export default function App() {
     activeArtifactId && diffResult?.artifactId === activeArtifactId
       ? diffResult.diff
       : null;
-  const diffState: "idle" | "loading" | "ready" =
+  const diffState: "idle" | "loading" | "ready" | "error" =
     !activeArtifactId || !activeHasPreviousScan
       ? "idle"
-      : diffResult?.artifactId === activeArtifactId
-        ? "ready"
-        : "loading";
+      : diffResult?.artifactId !== activeArtifactId
+        ? "loading"
+        : diffResult.failed
+          ? "error"
+          : "ready";
 
   useEffect(() => {
     if (!activeArtifactId || !activeHasPreviousScan) {
@@ -220,12 +249,12 @@ export default function App() {
       .compareArtifact(activeArtifactId)
       .then((result) => {
         if (active) {
-          setDiffResult({ artifactId: activeArtifactId, diff: result });
+          setDiffResult({ artifactId: activeArtifactId, diff: result, failed: false });
         }
       })
       .catch(() => {
         if (active) {
-          setDiffResult({ artifactId: activeArtifactId, diff: null });
+          setDiffResult({ artifactId: activeArtifactId, diff: null, failed: true });
         }
       });
     return () => {
@@ -259,12 +288,12 @@ export default function App() {
           setView({ kind: "artifact", artifact });
           return;
         }
-        setHomeNotice("That artifact is no longer in the local vault.");
+        setHomeNotice("That report is no longer saved on this PC.");
         refreshVault();
       })
       .catch(() => {
         if (request === openRequest.current) {
-          setHomeNotice("The artifact couldn’t be read from the local vault.");
+          setHomeNotice("That report couldn’t be opened.");
         }
       });
   };
@@ -284,7 +313,7 @@ export default function App() {
       })
       .catch(() => {
         if (request === openRequest.current) {
-          setHomeNotice("The demo specimen couldn’t be opened.");
+          setHomeNotice("The sample report couldn’t be opened.");
         }
       });
   };
@@ -305,25 +334,36 @@ export default function App() {
       })
       .catch(() => {
         if (request === vaultRequest.current) {
-          setVaultError("The local artifact vault couldn’t be read.");
+          setVaultError("Saved reports couldn’t be read.");
           setVaultLoading(false);
         }
       });
   };
 
-  const rescanArtifact = (summary: ArtifactSummaryDto) => {
-    setHomeNotice(null);
+  // A folder picked this session can be scanned again directly. Otherwise the
+  // renderer has no way back to the folder, so the picker opens for it.
+  const rescanArtifact = (target: { id: string; sourceName: string }) => {
+    const token = sourceTokens.get(target.id);
+    if (token) {
+      startScan(token, skipEntries());
+      return;
+    }
+    setHomeNotice(`Choose the ${target.sourceName} folder to rescan it.`);
     tauriApi
       .selectSourceDirectory()
-      .then((token) => {
-        if (token) {
-          startScan(token, preferences.defaultExclusions);
+      .then((picked) => {
+        if (picked) {
+          startScan(picked, skipEntries());
         } else {
-          setHomeNotice(`Rescan of ${summary.sourceName} was cancelled.`);
+          setHomeNotice(`Rescan of ${target.sourceName} was cancelled.`);
         }
       })
-      .catch(() => {
-        setHomeNotice("The folder picker couldn’t be opened.");
+      .catch((error) => {
+        setHomeNotice(
+          errorCode(error) === "UnsupportedSource"
+            ? "That folder can’t be scanned. Choose another one."
+            : "The folder picker couldn’t be opened."
+        );
       });
   };
 
@@ -337,10 +377,10 @@ export default function App() {
         vaultRequest.current += 1;
         setArtifacts((current) => current.filter((item) => item.id !== summary.id));
         setVaultLoading(false);
-        setHomeNotice("Artifact deleted from this device.");
+        setHomeNotice("Report deleted from this PC.");
       })
       .catch(() => {
-        setHomeNotice("The artifact couldn’t be deleted.");
+        setHomeNotice("The report couldn’t be deleted.");
       });
   };
 
@@ -445,10 +485,12 @@ export default function App() {
       content = (
         <div className="view-stack">
           <button type="button" className="button button-quiet" onClick={goHome}>
-            Back to vault
+            Back to reports
           </button>
           <SourceConsent
             defaultExclusions={preferences.defaultExclusions}
+            exclusionText={skipText ?? preferences.defaultExclusions.join("\n")}
+            onExclusionTextChange={setSkipText}
             onConfirm={startScan}
           />
         </div>
@@ -462,6 +504,7 @@ export default function App() {
           state={preferenceState}
           error={preferenceError}
           onSave={savePreferences}
+          onBack={goHome}
         />
       );
       break;
@@ -471,6 +514,7 @@ export default function App() {
           key={scanRun}
           state={excavation}
           progress={scanProgress}
+          notice={scanNotice}
           onRetry={() => startScan(view.sourceToken, view.exclusions)}
           onCancel={cancelExcavation}
         />
@@ -480,35 +524,20 @@ export default function App() {
       content = (
         <div className="view-stack artifact-view">
           <button type="button" className="button button-quiet" onClick={goHome}>
-            Back to vault
+            Back to reports
           </button>
           <ArtifactReport
             artifact={view.artifact}
             exportState={exportState}
             diff={diff}
             diffState={diffState}
+            sourceToken={sourceTokens.get(view.artifact.id)}
             onExport={() => exportArtifact(view.artifact)}
+            onRescan={view.artifact.demo ? undefined : () => rescanArtifact(view.artifact)}
             onSelectOpportunity={(opportunityId) =>
               setView({ kind: "resurrection", artifact: view.artifact, opportunityId })
             }
           />
-          <section className="graph-section" aria-labelledby="opportunity-graph-title">
-            <div className="graph-heading">
-              <h2 id="opportunity-graph-title">Opportunity graph</h2>
-              {view.artifact.demo ? <DemoBadge /> : null}
-            </div>
-            <OpportunityGraph
-              graph={view.artifact.graph}
-              evidence={view.artifact.evidence}
-              findings={view.artifact.findings}
-              opportunities={view.artifact.opportunities}
-              artifactId={view.artifact.id}
-              sourceToken={sourceTokens.get(view.artifact.id)}
-              onSelectOpportunity={(opportunityId) =>
-                setView({ kind: "resurrection", artifact: view.artifact, opportunityId })
-              }
-            />
-          </section>
         </div>
       );
       break;
@@ -544,10 +573,10 @@ export default function App() {
           />
         </div>
       ) : (
-        <section className="placeholder-view" aria-label="Resurrection unavailable">
-          <p className="eyebrow">Resurrection</p>
-          <h1>Resurrection</h1>
-          <p className="quiet-note">This resurrection plan is unavailable.</p>
+        <section className="placeholder-view" aria-label="Plan unavailable">
+          <p className="eyebrow">Product idea</p>
+          <h1>Plan unavailable</h1>
+          <p className="quiet-note">This plan isn’t part of the saved report.</p>
           <button
             type="button"
             className="button"
@@ -567,26 +596,26 @@ export default function App() {
   const crumbs: Crumb[] = (() => {
     switch (view.kind) {
       case "home":
-        return [{ label: "Vault" }];
+        return [{ label: "Reports" }];
       case "consent":
-        return [{ label: "Vault", onClick: goHome }, { label: "Consent" }];
+        return [{ label: "Reports", onClick: goHome }, { label: "New scan" }];
       case "settings":
-        return [{ label: "Vault", onClick: goHome }, { label: "Settings" }];
+        return [{ label: "Reports", onClick: goHome }, { label: "Settings" }];
       case "excavating":
-        return [{ label: "Vault", onClick: goHome }, { label: "Scan" }];
+        return [{ label: "Reports", onClick: goHome }, { label: "Scan" }];
       case "artifact":
-        return [{ label: "Vault", onClick: goHome }, { label: view.artifact.sourceName }];
+        return [{ label: "Reports", onClick: goHome }, { label: view.artifact.sourceName }];
       case "resurrection": {
         const plan = view.artifact.resurrections.find(
           (candidate) => candidate.opportunityId === view.opportunityId
         );
         return [
-          { label: "Vault", onClick: goHome },
+          { label: "Reports", onClick: goHome },
           {
             label: view.artifact.sourceName,
             onClick: () => setView({ kind: "artifact", artifact: view.artifact })
           },
-          { label: plan?.title ?? "Resurrection plan" }
+          { label: plan?.title ?? "Plan" }
         ];
       }
     }

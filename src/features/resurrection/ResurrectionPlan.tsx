@@ -2,6 +2,7 @@ import { useMemo, type JSX, type ReactNode } from "react";
 import type { ClaimType, EvidenceDto, ResurrectionDto } from "@/app/model";
 import { ClaimBadge } from "@/components/ClaimBadge";
 import { DemoBadge } from "@/components/DemoBadge";
+import { PagedList } from "@/components/PagedList";
 import { buildEvidenceIndex, evidenceLocation } from "@/lib/evidence";
 
 function PlanSection({
@@ -49,11 +50,10 @@ export function ResurrectionPlan({
     <article className="resurrection-plan">
       <header className="plan-header">
         <div className="plan-header-meta">
-          <p className="eyebrow">Resurrection plan</p>
+          <p className="eyebrow">Product idea plan (experimental)</p>
           {demo ? <DemoBadge /> : null}
         </div>
-        <h1>Resurrection</h1>
-        <p className="plan-title">{resurrection.title}</p>
+        <h1>{resurrection.title}</h1>
         <p className="plan-meta">
           <ClaimBadge claimType={resurrection.claimType} />
           <span>Confidence {resurrection.confidence.toFixed(2)}</span>
@@ -138,8 +138,11 @@ export function ResurrectionPlan({
           <p className="quiet-note">
             Every section above is traceable to these evidence items.
           </p>
-          <ul className="plan-evidence-list">
-            {resurrection.evidenceIds.map((evidenceId) => {
+          <PagedList
+            className="plan-evidence-list"
+            noun="evidence"
+            items={resurrection.evidenceIds}
+            renderItem={(evidenceId) => {
               const item = evidenceById.get(evidenceId);
               if (!item) {
                 return (
@@ -154,8 +157,8 @@ export function ResurrectionPlan({
                   <span className="plan-evidence-observation">{item.observation}</span>
                 </li>
               );
-            })}
-          </ul>
+            }}
+          />
         </PlanSection>
       </div>
 
