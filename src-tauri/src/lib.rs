@@ -14,6 +14,9 @@ pub mod intelligence;
 pub mod persistence;
 pub mod services;
 
+use std::io::Write;
+use std::path::PathBuf;
+
 use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewWindowBuilder};
 
@@ -21,6 +24,50 @@ use crate::app_state::AppState;
 use crate::discovery::ScanLimits;
 use crate::persistence::sqlite::SqliteStore;
 use crate::services::archaeology::ArchaeologyService;
+
+const STARTUP_LOG: &str = "relic-startup.log";
+
+fn startup_log_path<R: tauri::Runtime>(app: &tauri::App<R>) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .map(|directory| directory.join(STARTUP_LOG))
+        .unwrap_or_else(|_| std::env::temp_dir().join(STARTUP_LOG))
+}
+
+/// Records a path-free startup failure and shows a native dialog. The renderer
+/// does not exist yet at this point, so this is the only way to tell the user
+/// why the application did not open.
+fn startup_failure<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    code: &'static str,
+    message: &'static str,
+) -> Box<dyn std::error::Error> {
+    let path = startup_log_path(app);
+    if let Some(directory) = path.parent() {
+        let _ = std::fs::create_dir_all(directory);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            file,
+            "{} startup failure: {code}",
+            chrono::Utc::now().to_rfc3339()
+        );
+    }
+    #[cfg(windows)]
+    {
+        let _ = rfd::MessageDialog::new()
+            .set_title("RE.LIC could not start")
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Error)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    Box::new(std::io::Error::other(code))
+}
 
 /// Only the bundled app origin may navigate the main webview. In production
 /// Tauri serves the app from `tauri://localhost` (macOS/Linux) or
@@ -46,14 +93,27 @@ pub fn run() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|_| "The app data directory is unavailable.")?;
-            std::fs::create_dir_all(&app_data_dir)
-                .map_err(|_| "The app data directory could not be created.")?;
-            let store = SqliteStore::open(&app_data_dir.join("relic.sqlite"))
-                .map_err(|_| "The local artifact store could not be opened.")?;
+            let app_data_dir = app.path().app_data_dir().map_err(|_| {
+                startup_failure(
+                    app,
+                    "app-data-dir",
+                    "The local application data folder is unavailable. RE.LIC did not change your files.",
+                )
+            })?;
+            std::fs::create_dir_all(&app_data_dir).map_err(|_| {
+                startup_failure(
+                    app,
+                    "app-data-create",
+                    "The local application data folder could not be created. RE.LIC did not change your files.",
+                )
+            })?;
+            let store = SqliteStore::open(&app_data_dir.join("relic.sqlite")).map_err(|_| {
+                startup_failure(
+                    app,
+                    "vault-open",
+                    "The local vault could not be opened. It may be corrupt or created by a newer RE.LIC version. Your scanned folders were not changed.",
+                )
+            })?;
             app.manage(AppState::new(ArchaeologyService::new(
                 store,
                 ScanLimits::default(),
@@ -68,11 +128,42 @@ pub fn run() {
                 .windows
                 .first()
                 .cloned()
-                .ok_or("The main window is not configured.")?;
-            WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                .ok_or_else(|| {
+                    startup_failure(
+                        app,
+                        "window-config",
+                        "The main window is not configured. Reinstall RE.LIC.",
+                    )
+                })?;
+            let window = WebviewWindowBuilder::from_config(app.handle(), &window_config)
+                .map_err(|_| {
+                    startup_failure(
+                        app,
+                        "window-config-read",
+                        "The main window configuration could not be read. Reinstall RE.LIC.",
+                    )
+                })?
                 .on_navigation(is_app_url)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
-                .build()?;
+                .build()
+                .map_err(|_| {
+                    startup_failure(
+                        app,
+                        "window-build",
+                        "The main window could not be created. Restart RE.LIC; if it persists, reinstall the application.",
+                    )
+                })?;
+
+            // Tauri reports a dropped folder to Rust here. The absolute path is
+            // staged in AppState and exchanged for an opaque token, so the
+            // renderer can start a scan without ever seeing the path.
+            let handle = app.handle().clone();
+            window.on_window_event(move |event| {
+                if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event
+                {
+                    handle.state::<AppState>().stage_drop(paths);
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -86,6 +177,9 @@ pub fn run() {
             commands::export_artifact_markdown,
             commands::get_preferences,
             commands::save_preferences,
+            commands::take_dropped_source,
+            commands::compare_artifact,
+            commands::read_evidence_preview,
         ])
         .run(tauri::generate_context!());
 

@@ -22,7 +22,8 @@ use crate::domain::model::{
 const MIGRATION_SQL: &str = include_str!("../../migrations/0001_initial.sql");
 const MIGRATION_2_SQL: &str = include_str!("../../migrations/0002_indexes.sql");
 const MIGRATION_3_SQL: &str = include_str!("../../migrations/0003_intelligence.sql");
-const LATEST_SCHEMA_VERSION: i64 = 3;
+const MIGRATION_4_SQL: &str = include_str!("../../migrations/0004_source_history.sql");
+const LATEST_SCHEMA_VERSION: i64 = 4;
 const REDACTED_SECRET_OBSERVATION: &str = "Potential credential detected [REDACTED]";
 
 #[derive(Debug)]
@@ -115,8 +116,8 @@ impl SqliteStore {
             .optional()?)
     }
 
-    pub fn set_preferences(&self, entries: &[(&str, &str)]) -> Result<(), StoreError> {
-        let tx = self.conn.unchecked_transaction()?;
+    pub fn set_preferences(&mut self, entries: &[(&str, &str)]) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
         for (key, value) in entries {
             tx.execute(
                 "INSERT INTO preference (key, value) VALUES (?1, ?2)
@@ -150,6 +151,7 @@ impl SqliteStore {
                 0 => (1, MIGRATION_SQL),
                 1 => (2, MIGRATION_2_SQL),
                 2 => (3, MIGRATION_3_SQL),
+                3 => (4, MIGRATION_4_SQL),
                 _ => {
                     return Err(StoreError::Database(format!(
                         "no migration path from schema version {version}"
@@ -173,7 +175,17 @@ impl SqliteStore {
     /// its absolute path is never stored. Returns `InvalidArtifact` if any
     /// capability, finding, or opportunity has no evidence link, if a link
     /// points outside the artifact's evidence set, or if the id already exists.
-    pub fn save_artifact(&self, artifact: &Artifact) -> Result<(), StoreError> {
+    pub fn save_artifact(&mut self, artifact: &Artifact) -> Result<(), StoreError> {
+        self.save_artifact_with_source_key(artifact, None)
+    }
+
+    /// Stores the artifact together with an opaque, random source key that is
+    /// shared by repeated scans of the same folder. Paths are never stored.
+    pub fn save_artifact_with_source_key(
+        &mut self,
+        artifact: &Artifact,
+        source_key: Option<&str>,
+    ) -> Result<(), StoreError> {
         self.validate_privacy(artifact)?;
         self.validate_links(artifact)?;
 
@@ -192,7 +204,7 @@ impl SqliteStore {
             ));
         }
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
 
         tx.execute(
             "INSERT INTO source (id, name, created_at) VALUES (?1, ?2, ?3)",
@@ -203,14 +215,15 @@ impl SqliteStore {
             ],
         )?;
         tx.execute(
-            "INSERT INTO scan (id, source_id, status, completed_at, demo)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO scan (id, source_id, status, completed_at, demo, source_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 artifact.id.to_string(),
                 artifact.id.to_string(),
                 artifact.status.as_str(),
                 artifact.scanned_at,
-                i64::from(artifact.demo)
+                i64::from(artifact.demo),
+                source_key
             ],
         )?;
 
@@ -546,7 +559,14 @@ impl SqliteStore {
         let mut statement = self.conn.prepare(
             "SELECT s.id, src.name, s.completed_at, s.status,
                     (SELECT COUNT(*) FROM finding f WHERE f.scan_id = s.id),
-                    (SELECT COUNT(*) FROM finding f WHERE f.scan_id = s.id AND f.severity = 'high')
+                    (SELECT COUNT(*) FROM finding f WHERE f.scan_id = s.id AND f.severity = 'high'),
+                    EXISTS(
+                        SELECT 1 FROM scan p
+                        WHERE p.source_key IS NOT NULL
+                          AND p.source_key = s.source_key
+                          AND (p.completed_at < s.completed_at
+                               OR (p.completed_at = s.completed_at AND p.rowid < s.rowid))
+                    )
              FROM scan s JOIN source src ON src.id = s.source_id
              ORDER BY s.completed_at DESC, s.rowid DESC",
         )?;
@@ -563,7 +583,15 @@ impl SqliteStore {
 
         let mut summaries = Vec::new();
         for row in rows {
-            let (id, source_name, scanned_at, status, finding_count, high_severity_count) = row?;
+            let (
+                id,
+                source_name,
+                scanned_at,
+                status,
+                finding_count,
+                high_severity_count,
+                has_previous_scan,
+            ) = row?;
             summaries.push(ArtifactSummary {
                 id: Uuid::parse_str(&id)?,
                 source_name,
@@ -574,6 +602,7 @@ impl SqliteStore {
                     .map_err(|_| StoreError::Database("invalid finding count".to_string()))?,
                 high_severity_count: u32::try_from(high_severity_count)
                     .map_err(|_| StoreError::Database("invalid finding count".to_string()))?,
+                has_previous_scan: has_previous_scan != 0,
             });
         }
         Ok(summaries)
@@ -582,8 +611,8 @@ impl SqliteStore {
     /// Removes one artifact and its source row. Used by the vault delete action
     /// and to roll back a scan whose commit completed at the same instant the
     /// user cancelled.
-    pub fn delete_artifact(&self, id: &Uuid) -> Result<(), StoreError> {
-        let tx = self.conn.unchecked_transaction()?;
+    pub fn delete_artifact(&mut self, id: &Uuid) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM scan WHERE id = ?1", params![id.to_string()])?;
         let deleted = tx.execute("DELETE FROM source WHERE id = ?1", params![id.to_string()])?;
         if deleted == 0 {
@@ -600,6 +629,67 @@ impl SqliteStore {
             params![source_id.to_string()],
         )?;
         Ok(())
+    }
+
+    /// Looks up the random key previously assigned to this folder locator. The
+    /// locator is a non-reversible digest; no path is read back.
+    pub fn source_key_for_locator(&self, locator: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT source_key FROM source_identity WHERE locator = ?1",
+                params![locator],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn remember_source_identity(
+        &self,
+        locator: &str,
+        source_key: &str,
+        used_at: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO source_identity (locator, source_key, last_used_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(locator) DO UPDATE SET
+                 source_key = excluded.source_key,
+                 last_used_at = excluded.last_used_at",
+            params![locator, source_key, used_at],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the immediately older stored scan that shares this scan's opaque
+    /// source key. `None` for the first scan, demo artifacts, or artifacts
+    /// stored before rescan history existed.
+    pub fn previous_artifact_id(&self, id: &Uuid) -> Result<Option<Uuid>, StoreError> {
+        let scan: Option<(Option<String>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT source_key, rowid FROM scan WHERE id = ?1",
+                params![id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((Some(source_key), rowid)) = scan else {
+            return Ok(None);
+        };
+        let previous: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM scan
+                 WHERE source_key = ?1 AND rowid < ?2
+                 ORDER BY completed_at DESC, rowid DESC
+                 LIMIT 1",
+                params![source_key, rowid],
+                |row| row.get(0),
+            )
+            .optional()?;
+        previous
+            .map(|value| Uuid::parse_str(&value).map_err(StoreError::from))
+            .transpose()
     }
 
     fn validate_privacy(&self, artifact: &Artifact) -> Result<(), StoreError> {
@@ -1333,7 +1423,7 @@ mod tests {
 
     #[test]
     fn saves_an_artifact_without_secret_values() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let artifact = Artifact::for_test_with_redacted_secret();
         store.save_artifact(&artifact).unwrap();
 
@@ -1410,7 +1500,7 @@ mod tests {
         let path = temp_vault_path();
         let artifact = Artifact::for_test_with_redacted_secret();
         {
-            let store = SqliteStore::open(&path).unwrap();
+            let mut store = SqliteStore::open(&path).unwrap();
             store.save_artifact(&artifact).unwrap();
         }
 
@@ -1429,7 +1519,7 @@ mod tests {
 
     #[test]
     fn rejects_a_reused_id_even_when_only_the_source_row_exists() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let artifact = Artifact::for_test_with_redacted_secret();
         store
             .conn
@@ -1448,7 +1538,7 @@ mod tests {
 
     #[test]
     fn round_trip_preserves_claim_links_and_order() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         let reversed: Vec<Uuid> = artifact.capabilities[0]
             .evidence_ids
@@ -1500,7 +1590,7 @@ mod tests {
 
     #[test]
     fn rejects_claims_without_evidence_links() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.capabilities[0].evidence_ids.clear();
 
@@ -1510,7 +1600,7 @@ mod tests {
 
     #[test]
     fn rejects_links_to_unknown_evidence() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.findings[0].evidence_ids.push(Uuid::new_v4());
 
@@ -1520,7 +1610,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_artifact_ids() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let artifact = Artifact::for_test_with_redacted_secret();
         store.save_artifact(&artifact).unwrap();
 
@@ -1530,7 +1620,7 @@ mod tests {
 
     #[test]
     fn failed_save_rolls_back_partial_rows() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let first = Artifact::for_test_with_redacted_secret();
         store.save_artifact(&first).unwrap();
 
@@ -1567,7 +1657,7 @@ mod tests {
 
     #[test]
     fn delete_source_cascades_to_every_projection() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         let evidence_id = artifact.evidence[0].id;
         artifact.resurrections[0].finding_ids = vec![artifact.findings[0].id];
@@ -1636,7 +1726,7 @@ mod tests {
 
     #[test]
     fn delete_artifact_removes_every_projection_row() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let artifact = Artifact::for_test_with_redacted_secret();
         store.save_artifact(&artifact).unwrap();
 
@@ -1650,7 +1740,7 @@ mod tests {
 
     #[test]
     fn deleting_an_unknown_artifact_reports_not_found() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         assert!(matches!(
             store.delete_artifact(&Uuid::new_v4()),
             Err(StoreError::NotFound)
@@ -1659,7 +1749,7 @@ mod tests {
 
     #[test]
     fn list_artifacts_returns_newest_first() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
 
         let mut older = Artifact::for_test_with_redacted_secret();
         older.scanned_at = "2026-01-01T00:00:00Z".to_string();
@@ -1681,7 +1771,7 @@ mod tests {
 
     #[test]
     fn list_artifact_summaries_reports_finding_counts() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.findings[0].severity = Severity::High;
         store.save_artifact(&artifact).unwrap();
@@ -1693,7 +1783,7 @@ mod tests {
 
     #[test]
     fn graph_round_trips_with_evidence_links() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         let evidence_id = artifact.evidence[0].id;
         artifact.graph = OpportunityGraph {
@@ -1737,7 +1827,7 @@ mod tests {
 
     #[test]
     fn rejects_unredacted_or_unmarked_credentials() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
 
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.evidence[0].redacted = false;
@@ -1757,7 +1847,7 @@ mod tests {
 
     #[test]
     fn rejects_absolute_or_traversing_paths() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
 
         for path in [
             "C:\\Users\\example\\.env",
@@ -1786,7 +1876,7 @@ mod tests {
 
     #[test]
     fn injection_shaped_source_names_are_stored_as_data() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.source_name = "'; DROP TABLE scan; --".to_string();
 
@@ -1806,7 +1896,7 @@ mod tests {
 
     #[test]
     fn redacted_fixture_persists_no_secret_in_evidence_or_resurrection_text() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let artifact = Artifact::for_test_with_redacted_secret();
         store.save_artifact(&artifact).unwrap();
 
@@ -1834,7 +1924,7 @@ mod tests {
 
     #[test]
     fn rejects_resurrection_without_evidence_links() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.resurrections[0].evidence_ids.clear();
 
@@ -1846,7 +1936,7 @@ mod tests {
 
     #[test]
     fn rejects_resurrection_that_references_an_unknown_opportunity() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.resurrections[0].opportunity_id = Uuid::new_v4();
 
@@ -1858,7 +1948,7 @@ mod tests {
 
     #[test]
     fn rejects_graph_nodes_without_evidence() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         artifact.graph = OpportunityGraph {
             nodes: vec![GraphNode {
@@ -1880,7 +1970,7 @@ mod tests {
 
     #[test]
     fn rejects_graph_edges_to_unknown_nodes() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let mut artifact = Artifact::for_test_with_redacted_secret();
         let evidence_id = artifact.evidence[0].id;
         artifact.graph = OpportunityGraph {

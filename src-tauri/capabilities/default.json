@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Core event listening for path-free scan progress in the main window.",
+  "description": "The main window only needs app commands. Scan progress uses a channel, and drag-drop paths are staged in Rust, so the renderer has no event or filesystem permissions.",
   "windows": ["main"],
-  "permissions": ["core:event:default"]
+  "permissions": []
 }

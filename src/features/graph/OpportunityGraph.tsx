@@ -1,6 +1,15 @@
 import { useMemo, useState, type JSX, type KeyboardEvent } from "react";
-import type { EvidenceDto, GraphEdgeDto, GraphNodeDto } from "@/app/model";
+import type {
+  EvidenceDto,
+  EvidencePreview,
+  FindingDto,
+  GraphEdgeDto,
+  GraphNodeDto,
+  OpportunityDto
+} from "@/app/model";
+import { tauriApi } from "@/app/tauri";
 import { ClaimBadge } from "@/components/ClaimBadge";
+import { SeverityBadge } from "@/components/SeverityBadge";
 import { buildEvidenceIndex, evidenceSummary } from "@/lib/evidence";
 
 const LAYERS = [
@@ -21,6 +30,12 @@ const ROW_GAP = 56;
 const NODE_HALF_WIDTH = 82;
 
 type Position = { x: number; y: number };
+
+type PreviewState =
+  | { kind: "idle" }
+  | { kind: "loading"; evidenceId: string }
+  | { kind: "ready"; evidenceId: string; preview: EvidencePreview }
+  | { kind: "error"; evidenceId: string; message: string };
 
 function graphHeight(nodes: GraphNodeDto[]): number {
   const maxRows = Math.max(
@@ -65,24 +80,89 @@ function opportunityIdFor(node: GraphNodeDto): string {
   return node.id;
 }
 
+function previewErrorMessage(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "PreviewChanged") {
+      return "The file changed since the scan, so its snippet is withheld.";
+    }
+    if (code === "PreviewUnavailable") {
+      return "A preview is not available for this evidence.";
+    }
+  }
+  return "The snippet could not be read.";
+}
+
 export function OpportunityGraph({
   graph,
   evidence,
+  findings = [],
+  opportunities = [],
+  artifactId,
+  sourceToken,
   onSelectOpportunity
 }: {
   graph: { nodes: GraphNodeDto[]; edges: GraphEdgeDto[] };
   evidence: EvidenceDto[];
+  findings?: FindingDto[];
+  opportunities?: OpportunityDto[];
+  artifactId?: string;
+  sourceToken?: string;
   onSelectOpportunity: (opportunityId: string) => void;
 }): JSX.Element {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PreviewState>({ kind: "idle" });
   const evidenceById = useMemo(() => buildEvidenceIndex(evidence), [evidence]);
+  const findingsById = useMemo(
+    () => new Map(findings.map((finding) => [finding.id, finding])),
+    [findings]
+  );
+  const opportunitiesById = useMemo(
+    () => new Map(opportunities.map((opportunity) => [opportunity.id, opportunity])),
+    [opportunities]
+  );
   const height = graphHeight(graph.nodes);
   const positions = layoutNodes(graph.nodes, height);
   const selected = graph.nodes.find((node) => node.id === selectedId) ?? null;
   const hasNodes = positions.size > 0;
+  const canPreview = Boolean(sourceToken && artifactId);
+
+  const linkedFindings = useMemo(() => {
+    if (!selected) {
+      return [];
+    }
+    const explicit = selected.findingIds
+      .map((id) => findingsById.get(id))
+      .filter((finding): finding is FindingDto => Boolean(finding));
+    if (explicit.length > 0) {
+      return explicit;
+    }
+    const nodeEvidence = new Set(selected.evidenceIds);
+    return findings.filter((finding) =>
+      finding.evidenceIds.some((id) => nodeEvidence.has(id))
+    );
+  }, [selected, findingsById, findings]);
+
+  const linkedOpportunities = useMemo(() => {
+    if (!selected) {
+      return [];
+    }
+    const explicit = selected.opportunityIds
+      .map((id) => opportunitiesById.get(id))
+      .filter((opportunity): opportunity is OpportunityDto => Boolean(opportunity));
+    if (explicit.length > 0) {
+      return explicit;
+    }
+    const nodeEvidence = new Set(selected.evidenceIds);
+    return opportunities.filter((opportunity) =>
+      opportunity.evidenceIds.some((id) => nodeEvidence.has(id))
+    );
+  }, [selected, opportunitiesById, opportunities]);
 
   const select = (nodeId: string) => {
     setSelectedId(nodeId);
+    setPreview({ kind: "idle" });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, nodeId: string) => {
@@ -90,6 +170,24 @@ export function OpportunityGraph({
       event.preventDefault();
       select(nodeId);
     }
+  };
+
+  const loadPreview = (evidenceId: string) => {
+    if (!sourceToken || !artifactId) {
+      return;
+    }
+    setPreview({ kind: "loading", evidenceId });
+    tauriApi
+      .readEvidencePreview(sourceToken, artifactId, evidenceId)
+      .then((result) => setPreview({ kind: "ready", evidenceId, preview: result }))
+      .catch((error: unknown) =>
+        setPreview({ kind: "error", evidenceId, message: previewErrorMessage(error) })
+      );
+  };
+
+  const edgeActive = (edge: GraphEdgeDto): boolean => {
+    const focus = hoveredId ?? selectedId;
+    return focus !== null && (edge.sourceId === focus || edge.targetId === focus);
   };
 
   return (
@@ -124,6 +222,7 @@ export function OpportunityGraph({
                     d={edgePath(from, to)}
                     markerEnd="url(#graph-arrow)"
                     data-edge-id={edge.id}
+                    data-active={edgeActive(edge) ? "true" : "false"}
                   />
                 );
               })}
@@ -142,6 +241,7 @@ export function OpportunityGraph({
                   type="button"
                   className="graph-node"
                   data-kind={node.kind}
+                  data-hovered={hoveredId === node.id ? "true" : "false"}
                   style={{
                     left: `${(position.x / WIDTH) * 100}%`,
                     top: `${(position.y / height) * 100}%`
@@ -149,6 +249,10 @@ export function OpportunityGraph({
                   aria-label={`${node.label}, ${node.claimType}`}
                   aria-pressed={selectedId === node.id}
                   onClick={() => select(node.id)}
+                  onMouseEnter={() => setHoveredId(node.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onFocus={() => setHoveredId(node.id)}
+                  onBlur={() => setHoveredId(null)}
                   onKeyDown={(event) => handleKeyDown(event, node.id)}
                 >
                   <span className="graph-node-kind">{node.kind}</span>
@@ -160,29 +264,136 @@ export function OpportunityGraph({
         </div>
       </div>
 
-      <div className="graph-detail" aria-live="polite">
+      <aside className="graph-detail graph-drawer" aria-live="polite" aria-label="Node details">
         {selected ? (
           <>
             <div className="graph-detail-head">
-              <h3>{selected.label}</h3>
-              <ClaimBadge claimType={selected.claimType} />
+              <div>
+                <p className="sidebar-label">{selected.kind}</p>
+                <h3>{selected.label}</h3>
+              </div>
+              <div className="graph-drawer-actions">
+                <ClaimBadge claimType={selected.claimType} />
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => setSelectedId(null)}
+                >
+                  Close details
+                </button>
+              </div>
             </div>
             <p className="graph-confidence">Confidence: {selected.confidence.toFixed(2)}</p>
-            <ul className="graph-evidence">
-              {selected.evidenceIds.map((evidenceId) => {
-                const item = evidenceById.get(evidenceId);
-                return item ? (
-                  <li key={evidenceId}>{evidenceSummary(item)}</li>
-                ) : (
-                  <li key={evidenceId} className="evidence-missing">
-                    Evidence unavailable
-                  </li>
-                );
-              })}
-            </ul>
-            {selected.evidenceIds.length === 0 ? (
-              <p className="quiet-note">No evidence is linked to this node.</p>
+
+            <section className="drawer-section" aria-labelledby="drawer-findings">
+              <h4 id="drawer-findings">Linked facts &amp; hypotheses</h4>
+              {linkedFindings.length === 0 ? (
+                <p className="quiet-note">No findings share evidence with this node.</p>
+              ) : (
+                <ul className="drawer-links">
+                  {linkedFindings.map((finding) => (
+                    <li key={finding.id}>
+                      <div className="drawer-link-head">
+                        <SeverityBadge severity={finding.severity} />
+                        <span>{finding.title}</span>
+                        <ClaimBadge claimType={finding.claimType} />
+                      </div>
+                      <p>{finding.summary}</p>
+                      {finding.recommendation ? (
+                        <p className="drawer-recommendation">{finding.recommendation}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {linkedOpportunities.length > 0 ? (
+              <section className="drawer-section" aria-labelledby="drawer-opportunities">
+                <h4 id="drawer-opportunities">Linked opportunities</h4>
+                <ul className="drawer-links">
+                  {linkedOpportunities.map((opportunity) => (
+                    <li key={opportunity.id}>
+                      <div className="drawer-link-head">
+                        <span>{opportunity.title}</span>
+                        <ClaimBadge claimType={opportunity.claimType} />
+                      </div>
+                      <p>{opportunity.rationale}</p>
+                    </li>
+                  ))}
+                </ul>
+              </section>
             ) : null}
+
+            <section className="drawer-section" aria-labelledby="drawer-evidence">
+              <h4 id="drawer-evidence">Evidence</h4>
+              {selected.evidenceIds.length === 0 ? (
+                <p className="quiet-note">No evidence is linked to this node.</p>
+              ) : (
+                <ul className="drawer-evidence">
+                  {selected.evidenceIds.map((evidenceId) => {
+                    const item = evidenceById.get(evidenceId);
+                    const active =
+                      preview.kind !== "idle" && preview.evidenceId === evidenceId
+                        ? preview
+                        : null;
+                    return item ? (
+                      <li key={evidenceId}>
+                        <div className="drawer-evidence-row">
+                          <span>{evidenceSummary(item)}</span>
+                          {canPreview ? (
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              onClick={() => loadPreview(evidenceId)}
+                              disabled={active?.kind === "loading"}
+                            >
+                              {active?.kind === "loading" ? "Reading…" : "Preview snippet"}
+                            </button>
+                          ) : null}
+                        </div>
+                        {active && active.kind === "ready" ? (
+                          <div className="preview-block">
+                            <p className="preview-note">
+                              {active.preview.relativePath}:{active.preview.lineStart}–
+                              {active.preview.lineEnd}
+                              {active.preview.truncated ? " · truncated" : ""}
+                              {active.preview.maskedLines > 0
+                                ? ` · ${active.preview.maskedLines} credential line(s) masked`
+                                : ""}
+                            </p>
+                            <pre>
+                              {active.preview.lines.map((line) => (
+                                <span key={line.number} className="preview-line">
+                                  <span className="preview-line-number">{line.number}</span>
+                                  <span>{line.text}</span>
+                                </span>
+                              ))}
+                            </pre>
+                          </div>
+                        ) : null}
+                        {active && active.kind === "error" ? (
+                          <p className="quiet-note" role="status">
+                            {active.message}
+                          </p>
+                        ) : null}
+                      </li>
+                    ) : (
+                      <li key={evidenceId} className="evidence-missing">
+                        Evidence unavailable
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {!canPreview ? (
+                <p className="quiet-note">
+                  Snippet previews require the folder from this session. Re-scan the folder to
+                  enable them.
+                </p>
+              ) : null}
+            </section>
+
             {selected.kind === "product" ? (
               <button
                 type="button"
@@ -197,13 +408,15 @@ export function OpportunityGraph({
           <>
             <p>Select a node to inspect its evidence links.</p>
             {hasNodes ? (
-              <p className="quiet-note">Each node lists its evidence when selected.</p>
+              <p className="quiet-note">
+                Hover to trace edges. Select a node to open its evidence drawer.
+              </p>
             ) : (
               <p className="quiet-note">No graph nodes were recovered.</p>
             )}
           </>
         )}
-      </div>
+      </aside>
     </div>
   );
 }

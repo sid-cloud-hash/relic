@@ -327,6 +327,7 @@ pub fn build_opportunity_graph(
 pub fn build_resurrection(
     opportunity: &Opportunity,
     capabilities: &[Capability],
+    findings: &[Finding],
     evidence: &[Evidence],
 ) -> Resurrection {
     let linked: Vec<&Capability> = capabilities
@@ -397,6 +398,71 @@ pub fn build_resurrection(
         );
     }
 
+    let mut relevant_findings: Vec<&Finding> = findings.iter().collect();
+    relevant_findings.sort_by(|left, right| {
+        right
+            .severity
+            .rank()
+            .cmp(&left.severity.rank())
+            .then_with(|| right.confidence.total_cmp(&left.confidence))
+    });
+    relevant_findings.truncate(5);
+    let finding_ids: Vec<Uuid> = relevant_findings.iter().map(|finding| finding.id).collect();
+    let finding_actions: Vec<String> = relevant_findings
+        .iter()
+        .map(|finding| {
+            let action = if finding.recommendation.trim().is_empty() {
+                format!(
+                    "Review the {} finding: {}",
+                    finding.severity.as_str(),
+                    finding.title
+                )
+            } else {
+                format!(
+                    "Resolve the {} finding: {}",
+                    finding.severity.as_str(),
+                    finding.recommendation.trim()
+                )
+            };
+            action
+        })
+        .collect();
+
+    let mut missing_pieces = vec![
+        "Standalone packaging and a minimal public API".to_string(),
+        "Usage documentation and one runnable example".to_string(),
+        "A defined target segment and a validation plan".to_string(),
+        "Security and licensing review before any wider distribution".to_string(),
+    ];
+    for action in &finding_actions {
+        push_unique_text(&mut missing_pieces, action.clone());
+    }
+
+    let mut mvp_scope = Vec::new();
+    if let Some(finding) = relevant_findings.first() {
+        mvp_scope.push(format!(
+            "Resolve the highest-severity measured finding: {}.",
+            finding.title
+        ));
+    }
+    mvp_scope.extend([
+        format!("Package the {subject} module behind a minimal public API."),
+        "Publish one usage example derived from the existing tests.".to_string(),
+        "Add a smoke test that exercises the packaged API end to end.".to_string(),
+        "Run a two-week pilot with three internal teams and record integration blockers."
+            .to_string(),
+    ]);
+
+    let mut technical_roadmap = vec![
+        "Extract the module into its own package with a version and changelog.".to_string(),
+        "Run the existing test suite in CI for every change.".to_string(),
+        "Write a short usage guide and one integration example.".to_string(),
+        "Define a release checklist before the first candidate.".to_string(),
+    ];
+    if let Some(action) = finding_actions.first() {
+        technical_roadmap.insert(0, action.clone());
+    }
+
     Resurrection {
         id: Uuid::new_v4(),
         opportunity_id: opportunity.id,
@@ -416,34 +482,24 @@ pub fn build_resurrection(
             "Reuse an existing tested module to shorten a narrow product experiment, subject to validation."
                 .to_string(),
         existing_assets,
-        missing_pieces: vec![
-            "Standalone packaging and a minimal public API".to_string(),
-            "Usage documentation and one runnable example".to_string(),
-            "A defined target segment and a validation plan".to_string(),
-            "Security and licensing review before any wider distribution".to_string(),
-        ],
-        mvp_scope: vec![
-            format!("Package the {subject} module behind a minimal public API."),
-            "Publish one usage example derived from the existing tests.".to_string(),
-            "Add a smoke test that exercises the packaged API end to end.".to_string(),
-            "Run a two-week pilot with three internal teams and record integration blockers."
-                .to_string(),
-        ],
-        technical_roadmap: vec![
-            "Extract the module into its own package with a version and changelog.".to_string(),
-            "Run the existing test suite in CI for every change.".to_string(),
-            "Write a short usage guide and one integration example.".to_string(),
-            "Define a release checklist before the first candidate.".to_string(),
-        ],
+        missing_pieces,
+        mvp_scope,
+        technical_roadmap,
         validation_experiment:
             "Recruit three internal teams to integrate the packaged module for two weeks, then record time-to-first-success and blockers as directional evidence only."
                 .to_string(),
         assumptions,
         uncertainty,
-        finding_ids: Vec::new(),
+        finding_ids,
         capability_ids: opportunity.capability_ids.clone(),
         evidence_ids: dedup_ids(opportunity.evidence_ids.clone()),
         rule_id: RESURRECTION_RULE.to_string(),
+    }
+}
+
+fn push_unique_text(items: &mut Vec<String>, value: String) {
+    if !items.iter().any(|item| item == &value) {
+        items.push(value);
     }
 }
 
@@ -1244,14 +1300,25 @@ mod tests {
     fn resurrection_separates_assets_from_uncertainty() {
         let evidence = fixture_evidence_for_tested_http_client();
         let capabilities = derive_capabilities(&evidence);
+        let findings = derive_findings(&evidence);
         let opportunities = derive_opportunities(&capabilities, &evidence);
-        let resurrection = build_resurrection(&opportunities[0], &capabilities, &evidence);
+        let resurrection =
+            build_resurrection(&opportunities[0], &capabilities, &findings, &evidence);
 
         assert!(!resurrection.existing_assets.is_empty());
         assert!(!resurrection.missing_pieces.is_empty());
         assert!(!resurrection.mvp_scope.is_empty());
         assert!(!resurrection.uncertainty.is_empty());
         assert!(!resurrection.assumptions.is_empty());
+        assert!(!resurrection.finding_ids.is_empty());
+        assert!(resurrection
+            .finding_ids
+            .iter()
+            .all(|id| findings.iter().any(|finding| finding.id == *id)));
+        assert!(resurrection
+            .technical_roadmap
+            .iter()
+            .any(|step| step.contains("Resolve the") || step.contains("Review the")));
         assert!(resurrection.mvp_scope.len() >= 3 && resurrection.mvp_scope.len() <= 5);
         assert!(!resurrection.validation_experiment.is_empty());
         assert_eq!(resurrection.claim_type, ClaimType::Recommendation);

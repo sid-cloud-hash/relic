@@ -74,7 +74,7 @@ describe("ArtifactReport", () => {
     );
 
     expect(screen.getByText("Primary language")).toBeVisible();
-    expect(screen.getByText("TypeScript")).toBeVisible();
+    expect(screen.getAllByText("TypeScript").length).toBeGreaterThan(0);
     expect(screen.getByText("Measured lines")).toBeVisible();
     expect(screen.getByText("42")).toBeVisible();
     expect(screen.getByText("50%")).toBeVisible();

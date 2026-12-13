@@ -402,6 +402,7 @@ pub struct ArtifactSummary {
     pub status: ScanStatus,
     pub finding_count: u32,
     pub high_severity_count: u32,
+    pub has_previous_scan: bool,
 }
 
 impl Artifact {
