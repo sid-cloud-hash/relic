@@ -1,8 +1,9 @@
 [package]
 name = "relic"
-version = "0.2.0"
+version = "0.3.0"
 description = "A local-first product-archaeology application"
 authors = ["RE.LIC"]
+license = "MIT"
 edition = "2021"
 
 [build-dependencies]
@@ -10,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,3 +20,9 @@ walkdir = "2"
 regex = "1"
 tauri-plugin-dialog = "2"
 chrono = { version = "0.4", features = ["clock"] }
+
+# The startup-failure dialog runs before the Tauri event loop exists, so the
+# plugin's blocking helper (which posts to the main thread) would deadlock.
+# rfd's synchronous dialog is safe to call directly at that point.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }

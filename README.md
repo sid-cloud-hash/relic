@@ -2,37 +2,49 @@
 
 <img src="src-tauri/icons/app-icon.svg" alt="RE.LIC icon" width="96" align="right" />
 
-**Local-first product archaeology for Windows.** Point RE.LIC at a project
-folder; it reads the folder **read-only** — never running code, package
-scripts, Git hooks, or network requests — and produces an evidence-linked
-report, an opportunity graph, and resurrection plans for the product hidden
-inside old code.
+**A local, read-only code health check for Windows.** Point RE.LIC at a project
+folder, including an app you put together quickly with AI coding tools, and it
+reports what is there: architecture, dependencies, technical debt, testing
+gaps, risky code patterns and leaked-credential markers. Every finding links to
+the file and line it came from. RE.LIC never runs the code it reads and never
+sends it anywhere: no account, no cloud, no remote AI.
 
-Everything stays on your device: no account, no cloud, no remote AI.
+## Download
+
+**Windows 10/11 x64:** download `RELIC-0.3.0-windows-x64-setup.exe` from the
+[latest release](https://github.com/sid-cloud-hash/relic/releases/latest) and
+run it. It installs for your user only and needs no administrator rights.
+
+- The installer is not code-signed yet, so Windows SmartScreen warns on first
+  launch: choose **More info → Run anyway**.
+- Each release lists SHA-256 checksums in `SHA256SUMS.txt`; see
+  [release/QUICKSTART.md](release/QUICKSTART.md#verify-the-download) to check
+  your download.
+- Prefer not to install? The release also has a portable ZIP.
+
+## Why RE.LIC
+
+AI tools make it easy to ship a working app in a weekend and hard to know what
+is inside it. Cloud scanners ask you to upload your code. RE.LIC answers the
+first question without the second:
+
+- **Nothing leaves your PC.** Scans are offline and deterministic; there is no
+  network client in the app.
+- **Nothing in your project runs.** No package scripts, Git hooks or builds;
+  the folder is only read, within fixed limits.
+- **Evidence, not opinions.** Each statement is labeled as an observed fact,
+  an inference, a hypothesis or a recommendation, and links to its evidence.
+- **Secrets stay secret.** A credential is stored only as a category, a
+  redacted marker and a location, never its value.
 
 ## Status
 
-Version 0.2.0, a local MVP for Windows 10/11 x64. The installer is unsigned, so
-Windows SmartScreen warns on first launch, and there is no auto-update.
-Automated end-to-end UI tests have not been run; see
-[Known limitations](#known-limitations). Phase 1 added configurable relative
-exclusions, path-free scan progress, broader file classification, and an
-indexed, versioned vault schema. Phase 2 adds software intelligence: measured
-architecture and dependency inventories, technical-debt and testing-maturity
-signals, severity-ranked findings with recommendations, and an evidence-linked
-report that separates confirmed observations from inferences. Phase 3 hardens
-the product: the renderer never receives an absolute path (only a bounded
-opaque source token), navigation and new windows are denied outside the bundled
-origin, the Content Security Policy restricts script and network access to the
-app itself, credential markers cover provider tokens and literal assignments
-without ever storing a value, and saved artifacts can be deleted from the vault
-after inline confirmation. See [docs/SECURITY.md](docs/SECURITY.md) for the
-threat model and the limits of these controls. Phase 4 refines the journeys:
-a single accessible shell with a skip link and stable section navigation,
-truthful scan states, keyboard-reachable vault actions, a report with an
-in-page outline, filters, evidence disclosure, and a local Markdown export
-saved through the native dialog, plus a Settings panel for default exclusions
-and reduced motion.
+Version 0.3.0 is the first public preview for Windows 10/11 x64. It is
+unsigned, has no auto-update, and the full UI journey is still checked by hand;
+see [Known limitations](#known-limitations). What changed in each version is in
+[release/RELEASE-NOTES-0.3.0.md](release/RELEASE-NOTES-0.3.0.md) and
+[release/RELEASE-NOTES-0.2.0.md](release/RELEASE-NOTES-0.2.0.md). The threat
+model and the limits of its controls are in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## What it does
 
@@ -75,8 +87,14 @@ and reduced motion.
   the native save dialog. Rust renders it from the stored artifact; the renderer
   supplies only the artifact ID and receives only the saved file name. Cancelling
   the dialog writes nothing.
+- **Rescan comparison.** Scan the same folder again, from the vault or by
+  dropping it on the window, and the report shows findings added and resolved,
+  dependencies added and removed, and changed project metrics.
+- **Readiness overview.** Each opportunity gets a 0–100 readiness score with
+  its signals, an evidence-linked runbook and a specification prompt to copy.
 - **Local settings.** Default exclusions are pre-filled on the consent screen,
-  and reduced motion is honored by the whole interface. Both live in the
+  light, dark or system theme applies everywhere, and reduced motion is honored
+  by the whole interface. Both live in the
   existing `preference` table on this device; there is no account or sync.
 - **Demo specimen.** Static, in-memory sample data, always labeled
   `DEMO SPECIMEN`; it never reads a folder and is never saved as user data.
@@ -104,9 +122,10 @@ Requirements: Windows 10/11 x64 and the Microsoft Edge WebView2 Runtime (present
 on Windows 11 and current Windows 10). No Rust or Node.js is needed to run the
 app.
 
-The packaged installer is a generated binary and is not stored in this
-repository. Build it once with the steps below; the result is a single
-`RELIC-0.2.0-windows-x64-setup.exe`.
+Download the installer from the
+[latest release](https://github.com/sid-cloud-hash/relic/releases/latest), or
+build it yourself with the steps below; either way the result is a single
+`RELIC-0.3.0-windows-x64-setup.exe`.
 
 1. Run the installer.
 2. If SmartScreen warns, choose **More info → Run anyway** (the build is
@@ -155,10 +174,17 @@ cargo test
 The WebdriverIO E2E skeleton is in `tests/e2e/`; it needs `tauri-driver`, a
 release build, and `msedgedriver`, and has not been executed here.
 
-CI runs the renderer checks on Linux and the Rust checks on Windows, and builds
-the NSIS installer for tags and manual dispatches; see
-[.github/workflows/ci.yml](.github/workflows/ci.yml). The workflow does not
-publish or sign artifacts.
+CI runs the renderer checks on Linux, the Rust checks on Windows, and
+`npm audit` plus `cargo audit`; see
+[.github/workflows/ci.yml](.github/workflows/ci.yml). Pull requests from this
+repository also build the NSIS installer, install it silently, verify the
+installed executable against the build and check that a window opens, without
+uploading the binaries. Tags (`v*`) and manual runs build the installer, the
+portable ZIP, `SHA256SUMS.txt` and CycloneDX SBOMs and upload them as a
+workflow artifact; for tags it also records build provenance and attaches
+those files to the GitHub release for that tag (creating a draft release if
+none exists). The workflow never publishes a release by itself and does not
+sign binaries.
 
 ## Project layout
 
@@ -199,8 +225,11 @@ returns only the saved file name.
   rules any future AI feature must follow.
 - [release/QUICKSTART.md](release/QUICKSTART.md) — recipient guide for the
   packaged app.
-- [release/RELEASE-NOTES-0.2.0.md](release/RELEASE-NOTES-0.2.0.md) — what
-  changed in 0.2.0 and the verification status of this release.
+- [release/RELEASE-NOTES-0.3.0.md](release/RELEASE-NOTES-0.3.0.md) — what
+  changed in 0.3.0 and how it was verified;
+  [0.2.0](release/RELEASE-NOTES-0.2.0.md) for the earlier work.
+- [docs/RELEASE-POLICY.md](docs/RELEASE-POLICY.md) — unsigned-preview terms,
+  v1.0.0 release gates, signing, SBOM, and update policy.
 - [docs/superpowers/specs](docs/superpowers/specs/2026-09-22-relic-phase-0-design.md)
   and [plans](docs/superpowers/plans/2026-09-22-relic-local-mvp.md) — the
   binding design and delivery plan.
@@ -208,9 +237,10 @@ returns only the saved file name.
 ## Known limitations
 
 - Unsigned installer and executable; no auto-update and no installer signing.
-- Automated E2E has not been run. A manual install → launch → demo smoke test
-  passed on Windows 11 for the 0.1.0 build; no 0.2.0 installer has been built
-  or installed in this environment.
+- Automated E2E has not been run: GitHub's hosted Windows runners are elevated,
+  and WebView2 then refuses the driver session. Pull requests do build the
+  installer, install it silently and check that a window opens; the full
+  Scan → Vault → Markdown journey is checked by hand.
 - The app is Windows-first; no other platform bundles are configured.
 - The bundle identifier is `com.relic.app`. Tauri warns that the `.app` suffix
   is not recommended for macOS, but changing it would move the local database
@@ -242,5 +272,6 @@ returns only the saved file name.
 
 ## License
 
-No license has been chosen for this project yet. All rights are reserved by the
-author until a license is added.
+RE.LIC is open source under the [MIT License](LICENSE). You may use, modify
+and redistribute it, including commercially, as long as the copyright and
+licence notice stay with it.

@@ -9,7 +9,8 @@ const artifact: ArtifactSummaryDto = {
   scannedAt: "2026-09-23T10:00:00Z",
   status: "complete",
   findingCount: 0,
-  highSeverityCount: 0
+  highSeverityCount: 0,
+  hasPreviousScan: false
 };
 
 const older: ArtifactSummaryDto = {
@@ -18,7 +19,8 @@ const older: ArtifactSummaryDto = {
   scannedAt: "2026-09-01T08:00:00Z",
   status: "complete",
   findingCount: 1,
-  highSeverityCount: 0
+  highSeverityCount: 0,
+  hasPreviousScan: false
 };
 
 const newer: ArtifactSummaryDto = {
@@ -27,7 +29,8 @@ const newer: ArtifactSummaryDto = {
   scannedAt: "2026-09-23T10:00:00Z",
   status: "partial",
   findingCount: 2,
-  highSeverityCount: 1
+  highSeverityCount: 1,
+  hasPreviousScan: false
 };
 
 const handlers = {

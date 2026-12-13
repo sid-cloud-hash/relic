@@ -10,13 +10,17 @@
 //! Persisted artifacts keep relative paths only, and file contents or secret
 //! values never cross the boundary either way.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use crate::app_state::AppState;
 use crate::discovery::{ScanOptions, ScanPhase, ScanProgress};
+use crate::domain::diff::ArtifactDiff;
 use crate::domain::model::{
     Artifact, ArtifactSummary, Capability, ClaimType, Dependency, Evidence, Finding, GraphEdge,
     GraphNode, Opportunity, ProjectProfile, Resurrection, ScanStatus, Severity,
@@ -24,6 +28,7 @@ use crate::domain::model::{
 use crate::error::AppError;
 use crate::services::archaeology::ArchaeologyService;
 use crate::services::preferences::Preferences;
+use crate::services::preview::EvidencePreview;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +42,7 @@ pub struct EvidenceDto {
     pub confidence: f32,
     pub redacted: bool,
     pub rule_id: String,
+    pub file_fingerprint: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,6 +122,8 @@ pub struct GraphNodeDto {
     pub evidence_ids: Vec<String>,
     pub label: String,
     pub kind: String,
+    pub finding_ids: Vec<String>,
+    pub opportunity_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -170,6 +178,7 @@ pub struct ArtifactSummaryDto {
     pub status: String,
     pub finding_count: u32,
     pub high_severity_count: u32,
+    pub has_previous_scan: bool,
 }
 
 impl From<&ArtifactSummary> for ArtifactSummaryDto {
@@ -181,6 +190,7 @@ impl From<&ArtifactSummary> for ArtifactSummaryDto {
             status: status_label(summary.status),
             finding_count: summary.finding_count,
             high_severity_count: summary.high_severity_count,
+            has_previous_scan: summary.has_previous_scan,
         }
     }
 }
@@ -201,6 +211,7 @@ pub struct ArtifactDto {
     pub dependencies: Vec<DependencyDto>,
     pub profile: Option<ProfileDto>,
     pub demo: bool,
+    pub has_previous_scan: bool,
 }
 
 impl From<&Evidence> for EvidenceDto {
@@ -215,6 +226,7 @@ impl From<&Evidence> for EvidenceDto {
             confidence: evidence.confidence,
             redacted: evidence.redacted,
             rule_id: evidence.rule_id.clone(),
+            file_fingerprint: evidence.file_fingerprint.clone(),
         }
     }
 }
@@ -299,6 +311,16 @@ impl From<&Opportunity> for OpportunityDto {
 
 impl From<&GraphNode> for GraphNodeDto {
     fn from(node: &GraphNode) -> Self {
+        Self::with_links(node, Vec::new(), Vec::new())
+    }
+}
+
+impl GraphNodeDto {
+    fn with_links(
+        node: &GraphNode,
+        finding_ids: Vec<String>,
+        opportunity_ids: Vec<String>,
+    ) -> Self {
         Self {
             id: node.id.clone(),
             claim_type: node.claim_type,
@@ -306,8 +328,46 @@ impl From<&GraphNode> for GraphNodeDto {
             evidence_ids: string_ids(&node.evidence_ids),
             label: node.label.clone(),
             kind: node.layer.as_str().to_string(),
+            finding_ids,
+            opportunity_ids,
         }
     }
+}
+
+/// A graph node links to findings and opportunities that share at least one
+/// evidence row. This keeps the drawer grounded in stored evidence instead of
+/// guessing from node-id conventions.
+fn graph_nodes(artifact: &Artifact) -> Vec<GraphNodeDto> {
+    artifact
+        .graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let evidence: HashSet<Uuid> = node.evidence_ids.iter().copied().collect();
+            let finding_ids = artifact
+                .findings
+                .iter()
+                .filter(|finding| {
+                    !evidence.is_empty()
+                        && finding.evidence_ids.iter().any(|id| evidence.contains(id))
+                })
+                .map(|finding| finding.id.to_string())
+                .collect();
+            let opportunity_ids = artifact
+                .opportunities
+                .iter()
+                .filter(|opportunity| {
+                    !evidence.is_empty()
+                        && opportunity
+                            .evidence_ids
+                            .iter()
+                            .any(|id| evidence.contains(id))
+                })
+                .map(|opportunity| opportunity.id.to_string())
+                .collect();
+            GraphNodeDto::with_links(node, finding_ids, opportunity_ids)
+        })
+        .collect()
 }
 
 impl From<&GraphEdge> for GraphEdgeDto {
@@ -370,12 +430,7 @@ impl From<&Artifact> for ArtifactDto {
                 .map(OpportunityDto::from)
                 .collect(),
             graph: GraphDto {
-                nodes: artifact
-                    .graph
-                    .nodes
-                    .iter()
-                    .map(GraphNodeDto::from)
-                    .collect(),
+                nodes: graph_nodes(artifact),
                 edges: artifact
                     .graph
                     .edges
@@ -395,8 +450,17 @@ impl From<&Artifact> for ArtifactDto {
                 .collect(),
             profile: artifact.profile.as_ref().map(ProfileDto::from),
             demo: artifact.demo,
+            has_previous_scan: false,
         }
     }
+}
+
+/// Adds vault history to the artifact DTO. Kept out of `From` because it needs
+/// the store; a failed lookup only loses the "previous scan" hint.
+fn artifact_dto(service: &ArchaeologyService, artifact: &Artifact) -> ArtifactDto {
+    let mut dto = ArtifactDto::from(artifact);
+    dto.has_previous_scan = service.has_previous_scan(artifact.id).unwrap_or(false);
+    dto
 }
 
 fn status_label(status: ScanStatus) -> String {
@@ -475,10 +539,10 @@ impl From<ScanProgress> for ScanProgressDto {
 /// to answer `cancel_scan` and vault reads while the scan is in progress.
 #[tauri::command]
 pub async fn scan_source(
-    app: AppHandle,
     state: State<'_, AppState>,
     source_token: String,
     exclusions: Option<Vec<String>>,
+    on_progress: Channel<ScanProgressDto>,
 ) -> Result<ArtifactDto, AppError> {
     let root = state.resolve_source(&source_token).ok_or_else(|| {
         AppError::new(
@@ -501,11 +565,11 @@ pub async fn scan_source(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut progress = |snapshot: ScanProgress| {
-            let _ = app.emit("scan-progress", ScanProgressDto::from(snapshot));
+            let _ = on_progress.send(ScanProgressDto::from(snapshot));
         };
         service
             .scan_source_with_options(root, &options, Some(&cancellation), Some(&mut progress))
-            .map(|artifact| ArtifactDto::from(&artifact))
+            .map(|artifact| artifact_dto(&service, &artifact))
     })
     .await
     .map_err(|_| {
@@ -523,6 +587,46 @@ pub fn cancel_scan(state: State<'_, AppState>) {
     state.request_cancel();
 }
 
+/// Exchanges a folder dropped onto the window for an opaque source token. The
+/// renderer polls this after a drop; the path itself never leaves this process.
+#[tauri::command]
+pub fn take_dropped_source(state: State<'_, AppState>) -> Option<String> {
+    state.take_dropped_source()
+}
+
+/// Change summary against the previous scan of the same folder. Comparison
+/// happens here, so the renderer never learns how scans are linked.
+#[tauri::command(async)]
+pub fn compare_artifact(
+    state: State<'_, AppState>,
+    artifact_id: String,
+) -> Result<Option<ArtifactDiff>, AppError> {
+    let id = parse_artifact_id(&artifact_id)?;
+    with_service(&state, |service| service.compare_artifact(id))
+}
+
+/// Bounded, read-only snippet around one evidence row. Requires the live
+/// source token, so preview is scoped to folders selected in this session.
+#[tauri::command(async)]
+pub fn read_evidence_preview(
+    state: State<'_, AppState>,
+    source_token: String,
+    artifact_id: String,
+    evidence_id: String,
+) -> Result<EvidencePreview, AppError> {
+    let root = state.resolve_source(&source_token).ok_or_else(|| {
+        AppError::new(
+            "InvalidSource",
+            "The selected folder is no longer available. Select it again.",
+        )
+    })?;
+    let artifact_id = parse_artifact_id(&artifact_id)?;
+    let evidence_id = parse_artifact_id(&evidence_id)?;
+    with_service(&state, |service| {
+        service.preview_evidence(&root, artifact_id, evidence_id)
+    })
+}
+
 #[tauri::command(async)]
 pub fn get_artifact(
     state: State<'_, AppState>,
@@ -530,9 +634,11 @@ pub fn get_artifact(
 ) -> Result<Option<ArtifactDto>, AppError> {
     let id = parse_artifact_id(&artifact_id)?;
     with_service(&state, |service| {
-        service
-            .get_artifact(id)
-            .map(|artifact| artifact.as_ref().map(ArtifactDto::from))
+        service.get_artifact(id).map(|artifact| {
+            artifact
+                .as_ref()
+                .map(|artifact| artifact_dto(service, artifact))
+        })
     })
 }
 

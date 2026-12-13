@@ -12,15 +12,40 @@ use crate::persistence::sqlite::{SqliteStore, StoreError};
 
 pub const DEFAULT_EXCLUSIONS_KEY: &str = "default_exclusions";
 pub const REDUCE_MOTION_KEY: &str = "reduce_motion";
+pub const THEME_KEY: &str = "theme";
 pub const MAX_EXCLUSIONS: usize = 32;
 pub const MAX_EXCLUSION_LENGTH: usize = 128;
 pub const MAX_PREFERENCES_BYTES: usize = 8 * 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     pub default_exclusions: Vec<String>,
     pub reduce_motion: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            default_exclusions: Vec::new(),
+            reduce_motion: false,
+            theme: default_theme(),
+        }
+    }
+}
+
+fn normalize_theme(value: Option<&str>) -> String {
+    match value {
+        Some("light") => "light".to_string(),
+        Some("dark") => "dark".to_string(),
+        _ => default_theme(),
+    }
 }
 
 fn has_control_characters(value: &str) -> bool {
@@ -50,7 +75,11 @@ fn normalize_exclusion(value: &str) -> Option<String> {
 /// Best-effort read of stored values. Unknown JSON shapes, non-string entries,
 /// over-long entries, and unreadable motion values are discarded rather than
 /// surfaced as errors, so a corrupt row can never block the UI.
-pub fn parse_preferences(exclusions_json: Option<&str>, motion: Option<&str>) -> Preferences {
+pub fn parse_preferences(
+    exclusions_json: Option<&str>,
+    motion: Option<&str>,
+    theme: Option<&str>,
+) -> Preferences {
     let mut default_exclusions: Vec<String> = Vec::new();
     if let Some(values) =
         exclusions_json.and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw).ok())
@@ -79,11 +108,15 @@ pub fn parse_preferences(exclusions_json: Option<&str>, motion: Option<&str>) ->
     Preferences {
         default_exclusions,
         reduce_motion: motion == Some("true"),
+        theme: normalize_theme(theme),
     }
 }
 
 /// Strict validation for a value that is about to be persisted.
 pub fn validate_preferences(preferences: &Preferences) -> Result<(), String> {
+    if !matches!(preferences.theme.as_str(), "system" | "light" | "dark") {
+        return Err("Theme must be system, light, or dark.".to_string());
+    }
     if preferences.default_exclusions.len() > MAX_EXCLUSIONS {
         return Err(format!(
             "At most {MAX_EXCLUSIONS} default exclusions can be saved."
@@ -144,10 +177,15 @@ pub fn validate_preferences(preferences: &Preferences) -> Result<(), String> {
 pub fn load_preferences(store: &SqliteStore) -> Result<Preferences, StoreError> {
     let exclusions = store.get_preference(DEFAULT_EXCLUSIONS_KEY)?;
     let motion = store.get_preference(REDUCE_MOTION_KEY)?;
-    Ok(parse_preferences(exclusions.as_deref(), motion.as_deref()))
+    let theme = store.get_preference(THEME_KEY)?;
+    Ok(parse_preferences(
+        exclusions.as_deref(),
+        motion.as_deref(),
+        theme.as_deref(),
+    ))
 }
 
-pub fn save_preferences(store: &SqliteStore, preferences: &Preferences) -> Result<(), String> {
+pub fn save_preferences(store: &mut SqliteStore, preferences: &Preferences) -> Result<(), String> {
     validate_preferences(preferences)?;
     let exclusions = serde_json::to_string(&preferences.default_exclusions)
         .map_err(|_| "Preferences could not be serialized.".to_string())?;
@@ -160,6 +198,7 @@ pub fn save_preferences(store: &SqliteStore, preferences: &Preferences) -> Resul
         .set_preferences(&[
             (DEFAULT_EXCLUSIONS_KEY, exclusions.as_str()),
             (REDUCE_MOTION_KEY, motion),
+            (THEME_KEY, preferences.theme.as_str()),
         ])
         .map_err(|error| error.to_string())
 }
@@ -170,18 +209,19 @@ mod tests {
 
     #[test]
     fn preferences_round_trip_through_the_store() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let preferences = Preferences {
             default_exclusions: vec!["dist".into(), "target".into()],
             reduce_motion: true,
+            theme: "dark".into(),
         };
-        save_preferences(&store, &preferences).unwrap();
+        save_preferences(&mut store, &preferences).unwrap();
         assert_eq!(load_preferences(&store).unwrap(), preferences);
     }
 
     #[test]
     fn missing_or_corrupt_values_fall_back_safely() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         store
             .set_preferences(&[
                 ("default_exclusions", "{not json"),
@@ -195,6 +235,7 @@ mod tests {
         Preferences {
             default_exclusions: entries,
             reduce_motion: false,
+            theme: default_theme(),
         }
     }
 
@@ -232,7 +273,7 @@ mod tests {
 
     #[test]
     fn stored_values_that_the_scan_engine_would_reject_are_dropped() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let stored = serde_json::json!([
             "dist",
             " dist ",
@@ -251,6 +292,7 @@ mod tests {
             .set_preferences(&[
                 ("default_exclusions", stored.to_string().as_str()),
                 ("reduce_motion", "true"),
+                ("theme", "light"),
             ])
             .unwrap();
 
@@ -260,13 +302,14 @@ mod tests {
             Preferences {
                 default_exclusions: vec!["dist".into(), "target".into(), "Ä".into()],
                 reduce_motion: true,
+                theme: "light".into(),
             }
         );
     }
 
     #[test]
     fn stored_values_are_capped_at_the_scan_limit() {
-        let store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::in_memory().unwrap();
         let stored = serde_json::to_string(
             &(0..40)
                 .map(|index| format!("skip-{index}"))

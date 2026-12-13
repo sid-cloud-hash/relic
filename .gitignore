@@ -11,9 +11,13 @@ src-tauri/gen/schemas/
 src-tauri/icons/*.png
 src-tauri/icons/*.ico
 src-tauri/icons/*.icns
+src-tauri/icons/android/
+src-tauri/icons/ios/
 
 # Packaged binaries stay out of Git; build them with `npm run tauri build`
 release/*.exe
 release/*.zip
+release/*.json
+release/*.cdx.*
 release/RELIC-*-windows-x64/
 release/SHA256SUMS.txt
