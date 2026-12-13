@@ -8,7 +8,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -65,7 +65,7 @@ fn is_safe_relative(value: &str) -> bool {
             .all(|component| matches!(component, Component::Normal(segment) if !segment.is_empty()))
 }
 
-fn find_evidence<'a>(artifact: &'a Artifact, evidence_id: Uuid) -> Option<&'a Evidence> {
+fn find_evidence(artifact: &Artifact, evidence_id: Uuid) -> Option<&Evidence> {
     artifact
         .evidence
         .iter()
@@ -194,6 +194,7 @@ pub fn read_preview(
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
 
     fn artifact_for(path: &str, size: u64) -> Artifact {
         let mut artifact = Artifact::for_test_with_redacted_secret();

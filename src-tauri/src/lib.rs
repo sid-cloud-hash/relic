@@ -66,6 +66,9 @@ fn startup_failure<R: tauri::Runtime>(
             .set_buttons(rfd::MessageButtons::Ok)
             .show();
     }
+    // The dialog is Windows-only; other targets only write the log line.
+    #[cfg(not(windows))]
+    let _ = message;
     Box::new(std::io::Error::other(code))
 }
 
