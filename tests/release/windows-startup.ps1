@@ -21,7 +21,11 @@ function Start-Process {
     New-Item -ItemType Directory -Path $destination | Out-Null
     $output = Join-Path $destination relic.exe
     if ($fixtureContext.Mode -eq 'wrong-binary') { Set-Content -LiteralPath $output -Value 'different binary' }
-    else { Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP relic.exe) -Destination $output }
+    else {
+      # Like Tauri's bundler, mark the installed copy with the NSIS package type.
+      $built = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP relic.exe) -Raw
+      Set-Content -LiteralPath $output -Value $built.Replace('__TAURI_BUNDLE_TYPE_VAR_UNK', '__TAURI_BUNDLE_TYPE_VAR_NSS') -NoNewline
+    }
     return [pscustomobject]@{ ExitCode = 0 }
   }
 
@@ -52,6 +56,13 @@ try {
   & $check -Installer $installer -ExpectedExecutable $exe
   if ($fixtureContext.Launches -ne 1 -or $fixtureContext.Cleaned -ne 1) { throw 'Did not launch and clean up the installed fixture' }
 
+  # The bundler marks the installer's copy with its package type; that copy
+  # still counts as the candidate build.
+  Set-Content -LiteralPath $exe -Value 'synthetic app __TAURI_BUNDLE_TYPE_VAR_UNK'
+  $fixtureContext.Mode = 'started'
+  & $check -Installer $installer -ExpectedExecutable $exe
+  if ($fixtureContext.Launches -ne 2 -or $fixtureContext.Cleaned -ne 2) { throw 'Rejected the bundle-marked installed fixture' }
+
   $fixtureContext.Mode = 'wrong-binary'
   try {
     & $check -Installer $installer -ExpectedExecutable $exe
@@ -59,7 +70,7 @@ try {
   } catch {
     if ($_.Exception.Message -notmatch 'does not match the candidate build') { throw }
   }
-  if ($fixtureContext.Launches -ne 1) { throw 'Launched a mismatching executable' }
+  if ($fixtureContext.Launches -ne 2) { throw 'Launched a mismatching executable' }
 
   $fixtureContext.Mode = 'early-exit'
   try {
@@ -68,7 +79,7 @@ try {
   } catch {
     if ($_.Exception.Message -notmatch 'exited during startup') { throw }
   }
-  Write-Output 'Windows startup fixture passed: window shown, installed hash mismatch, and early exit.'
+  Write-Output 'Windows startup fixture passed: window shown, bundle-marked copy accepted, installed hash mismatch, and early exit.'
 } finally {
   $env:RUNNER_TEMP = $previousTemp
   if (Test-Path -LiteralPath $fixture) {

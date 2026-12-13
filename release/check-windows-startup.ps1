@@ -8,7 +8,26 @@ $ErrorActionPreference = 'Stop'
 $installerPath = (Get-Item -LiteralPath $Installer).FullName
 $destination = Join-Path $env:RUNNER_TEMP ('relic-candidate-' + [guid]::NewGuid().ToString('N'))
 $installedName = (Get-Item -LiteralPath $ExpectedExecutable).Name
-$expectedHash = (Get-FileHash -LiteralPath $ExpectedExecutable -Algorithm SHA256).Hash
+
+# Tauri's bundler writes the package type into the copy of the executable that
+# goes into the installer (it swaps the marker below for the NSIS one), then
+# puts the unmarked file back in target/release. Make the same swap before
+# hashing, so the installed file is compared with what was actually built.
+function Get-NsisCandidateHash {
+  param([Parameter(Mandatory)][string] $Path)
+  $bytes = [IO.File]::ReadAllBytes((Get-Item -LiteralPath $Path).FullName)
+  $latin1 = [Text.Encoding]::GetEncoding(28591)
+  $index = $latin1.GetString($bytes).IndexOf('__TAURI_BUNDLE_TYPE_VAR_UNK', [StringComparison]::Ordinal)
+  if ($index -ge 0) {
+    $marker = $latin1.GetBytes('__TAURI_BUNDLE_TYPE_VAR_NSS')
+    [Array]::Copy($marker, 0, $bytes, $index, $marker.Length)
+  }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+  finally { $sha.Dispose() }
+}
+
+$expectedHash = Get-NsisCandidateHash -Path $ExpectedExecutable
 $signature = (Get-AuthenticodeSignature -LiteralPath $installerPath).Status
 Write-Output "Installer signature: $signature"
 
