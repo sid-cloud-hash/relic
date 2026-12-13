@@ -157,8 +157,11 @@ release build, and `msedgedriver`, and has not been executed here.
 
 CI runs the renderer checks on Linux and the Rust checks on Windows, and builds
 the NSIS installer for tags and manual dispatches; see
-[.github/workflows/ci.yml](.github/workflows/ci.yml). The workflow does not
-publish or sign artifacts.
+[.github/workflows/ci.yml](.github/workflows/ci.yml). The internal Windows
+candidate PR also checks packaging, verifies the installed executable against
+the build, and checks that a window opens. Candidate checks do not upload
+binaries and do not replace the installed Scan → Vault → Markdown walkthrough.
+The workflow does not publish releases or sign binaries.
 
 ## Project layout
 
