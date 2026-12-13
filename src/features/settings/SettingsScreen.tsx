@@ -1,6 +1,7 @@
 import { useState, type JSX } from "react";
-import type { PreferencesDto, ThemePreference } from "@/app/model";
-import { MAX_EXCLUSIONS, parseExclusions, validateExclusions } from "@/lib/exclusions";
+import type { PreferencesDto, ThemePreference } from "../../app/model";
+import { MAX_EXCLUSIONS, parseExclusions, validateExclusions } from "../../lib/exclusions";
+import type { Callback } from "../../lib/callback";
 
 export function SettingsScreen({
   preferences,
@@ -12,14 +13,14 @@ export function SettingsScreen({
   preferences: PreferencesDto;
   state: "loading" | "ready" | "saving";
   error: string | null;
-  onSave: (next: PreferencesDto) => void;
+  onSave: Callback<[next: PreferencesDto]>;
   onBack?: () => void;
 }): JSX.Element {
   const [exclusionText, setExclusionText] = useState(() =>
     preferences.defaultExclusions.join("\n")
   );
   const [reduceMotion, setReduceMotion] = useState(preferences.reduceMotion);
-  const [theme, setTheme] = useState<ThemePreference>(preferences.theme ?? "system");
+  const [theme, setTheme] = useState<ThemePreference>(preferences.theme);
   const [submitted, setSubmitted] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
@@ -33,7 +34,7 @@ export function SettingsScreen({
     !saved &&
     (entries.join("\n") !== preferences.defaultExclusions.join("\n") ||
       reduceMotion !== preferences.reduceMotion ||
-      theme !== (preferences.theme ?? "system"));
+      theme !== preferences.theme);
 
   const goBack = () => {
     if (dirty) {
@@ -61,7 +62,7 @@ export function SettingsScreen({
               type="button"
               className="button button-quiet"
               autoFocus
-              onClick={() => setConfirmLeave(false)}
+              onClick={() => { setConfirmLeave(false); }}
             >
               Keep editing
             </button>

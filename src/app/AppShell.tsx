@@ -1,7 +1,7 @@
 import type { PropsWithChildren } from "react";
-import { Breadcrumbs, type Crumb } from "@/components/Breadcrumbs";
-import { DemoBadge } from "@/components/DemoBadge";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { Breadcrumbs, type Crumb } from "../components/Breadcrumbs";
+import { DemoBadge } from "../components/DemoBadge";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 
 export type { Crumb };
 

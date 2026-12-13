@@ -1,9 +1,9 @@
 import { useMemo, type JSX, type ReactNode } from "react";
-import type { ClaimType, EvidenceDto, ResurrectionDto } from "@/app/model";
-import { ClaimBadge } from "@/components/ClaimBadge";
-import { DemoBadge } from "@/components/DemoBadge";
-import { PagedList } from "@/components/PagedList";
-import { buildEvidenceIndex, evidenceLocation } from "@/lib/evidence";
+import type { ClaimType, EvidenceDto, ResurrectionDto } from "../../app/model";
+import { ClaimBadge } from "../../components/ClaimBadge";
+import { DemoBadge } from "../../components/DemoBadge";
+import { PagedList } from "../../components/PagedList";
+import { buildEvidenceIndex, evidenceLocation } from "../../lib/evidence";
 
 function PlanSection({
   title,

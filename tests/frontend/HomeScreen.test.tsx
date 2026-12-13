@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { HomeScreen } from "@/features/home/HomeScreen";
-import type { ArtifactSummaryDto } from "@/app/model";
+import { HomeScreen } from "../../src/features/home/HomeScreen";
+import type { ArtifactSummaryDto } from "../../src/app/model";
 
 const artifact: ArtifactSummaryDto = {
   id: "artifact-1",

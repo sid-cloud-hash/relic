@@ -7,6 +7,7 @@ import type {
   PreferencesDto,
   ScanProgressDto
 } from "./model";
+import type { Callback } from "../lib/callback";
 
 export const tauriApi = {
   // Returns an opaque handle for a folder chosen in the native picker; the
@@ -15,7 +16,7 @@ export const tauriApi = {
   scanSource: (
     sourceToken: string,
     exclusions: string[] = [],
-    onProgress?: (progress: ScanProgressDto) => void
+    onProgress?: Callback<[progress: ScanProgressDto]>
   ) => {
     const channel = new Channel<ScanProgressDto>();
     if (onProgress) {
@@ -27,14 +28,14 @@ export const tauriApi = {
       onProgress: channel
     });
   },
-  cancelScan: () => invoke<void>("cancel_scan"),
+  cancelScan: () => invoke<null>("cancel_scan"),
   // A folder dropped on the window is staged in Rust; the renderer polls for an
   // opaque token and never sees the path.
   takeDroppedSource: () => invoke<string | null>("take_dropped_source"),
   getArtifact: (artifactId: string) =>
     invoke<ArtifactDto | null>("get_artifact", { artifactId }),
   listArtifacts: () => invoke<ArtifactSummaryDto[]>("list_artifacts"),
-  deleteArtifact: (artifactId: string) => invoke<void>("delete_artifact", { artifactId }),
+  deleteArtifact: (artifactId: string) => invoke<null>("delete_artifact", { artifactId }),
   loadDemo: () => invoke<ArtifactDto>("load_demo_artifact"),
   exportArtifactMarkdown: (artifactId: string) =>
     invoke<string | null>("export_artifact_markdown", { artifactId }),
@@ -48,5 +49,5 @@ export const tauriApi = {
     }),
   getPreferences: () => invoke<PreferencesDto>("get_preferences"),
   savePreferences: (preferences: PreferencesDto) =>
-    invoke<void>("save_preferences", { preferences })
+    invoke<null>("save_preferences", { preferences })
 };

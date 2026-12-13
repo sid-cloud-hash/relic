@@ -24,7 +24,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
             Nothing was sent off this PC. A scan already under way may still finish and save its
             report. Reload to return to your saved reports.
           </p>
-          <button type="button" className="button" onClick={() => window.location.reload()}>
+          <button type="button" className="button" onClick={() => { window.location.reload(); }}>
             Reload application
           </button>
         </section>

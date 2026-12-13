@@ -15,7 +15,12 @@ try {
   // Keep the stylesheet's system default.
 }
 
-createRoot(document.getElementById("root")!).render(
+const root = document.getElementById("root");
+if (!root) {
+  throw new Error('RE.LIC could not start: index.html has no element with id "root".');
+}
+
+createRoot(root).render(
   <StrictMode>
     <App />
   </StrictMode>

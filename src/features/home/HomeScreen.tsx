@@ -6,9 +6,10 @@ import {
   useState,
   type JSX
 } from "react";
-import type { ArtifactSummaryDto } from "@/app/model";
-import { StatusBadge } from "@/components/StatusBadge";
-import { formatCount, formatDate } from "@/lib/format";
+import type { ArtifactSummaryDto } from "../../app/model";
+import { StatusBadge } from "../../components/StatusBadge";
+import { formatCount, formatDate } from "../../lib/format";
+import type { Callback } from "../../lib/callback";
 
 type SortMode = "newest" | "name" | "status";
 
@@ -39,17 +40,17 @@ export function HomeScreen({
   onRetry: () => void;
   onExcavate: () => void;
   onOpenDemo: () => void;
-  onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
-  onRescanArtifact?: (artifact: ArtifactSummaryDto) => void;
-  onDeleteArtifact: (artifact: ArtifactSummaryDto) => void;
+  onOpenArtifact: Callback<[artifact: ArtifactSummaryDto]>;
+  onRescanArtifact?: Callback<[artifact: ArtifactSummaryDto]>;
+  onDeleteArtifact: Callback<[artifact: ArtifactSummaryDto]>;
 }): JSX.Element {
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [sort, setSort] = useState<SortMode>("newest");
   const cancelRef = useRef<HTMLButtonElement | null>(null);
-  const deleteTriggers = useRef(new Map<string, HTMLButtonElement>());
-  const openButtons = useRef(new Map<string, HTMLButtonElement>());
+  const deleteTriggers = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const openButtons = useRef<Map<string, HTMLButtonElement>>(new Map());
   const vaultHeading = useRef<HTMLHeadingElement | null>(null);
   const previousDelete = useRef<string | null>(null);
   // Set when a delete is confirmed; once that row leaves the list, focus moves
@@ -95,7 +96,10 @@ export function HomeScreen({
       return;
     }
     deletedRow.current = null;
-    const next = visible[Math.min(deleted.index, visible.length - 1)];
+    // Undefined when the deleted row was the last one left.
+    const next = visible[Math.min(deleted.index, visible.length - 1)] as
+      | ArtifactSummaryDto
+      | undefined;
     const target = (next && openButtons.current.get(next.id)) || vaultHeading.current;
     target?.focus();
   }, [visible]);
@@ -200,12 +204,17 @@ export function HomeScreen({
                 type="search"
                 value={query}
                 placeholder="Filter by project name"
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => { setQuery(event.target.value); }}
               />
             </label>
             <label className="vault-field">
               <span>Sort reports</span>
-              <select value={sort} onChange={(event) => setSort(event.target.value as SortMode)}>
+              <select
+                value={sort}
+                onChange={(event) => {
+                  setSort(event.target.value as SortMode);
+                }}
+              >
                 <option value="newest">Newest first</option>
                 <option value="name">Project name</option>
                 <option value="status">Status</option>
@@ -228,7 +237,7 @@ export function HomeScreen({
                       openButtons.current.delete(artifact.id);
                     }
                   }}
-                  onClick={() => onOpenArtifact(artifact)}
+                  onClick={() => { onOpenArtifact(artifact); }}
                 >
                   <span className="vault-name">{artifact.sourceName}</span>
                   <span className="vault-meta">
@@ -276,7 +285,7 @@ export function HomeScreen({
                         type="button"
                         className="button button-quiet"
                         ref={cancelRef}
-                        onClick={() => setPendingDeleteId(null)}
+                        onClick={() => { setPendingDeleteId(null); }}
                       >
                         Cancel
                       </button>
@@ -289,7 +298,7 @@ export function HomeScreen({
                         type="button"
                         className="button button-quiet"
                         aria-label={`Rescan ${artifact.sourceName}`}
-                        onClick={() => onRescanArtifact(artifact)}
+                        onClick={() => { onRescanArtifact(artifact); }}
                       >
                         Rescan
                       </button>
@@ -305,7 +314,7 @@ export function HomeScreen({
                           deleteTriggers.current.delete(artifact.id);
                         }
                       }}
-                      onClick={() => setPendingDeleteId(artifact.id)}
+                      onClick={() => { setPendingDeleteId(artifact.id); }}
                     >
                       Delete
                     </button>

@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SourceConsent } from "@/features/excavation/SourceConsent";
-import { tauriApi } from "@/app/tauri";
+import { SourceConsent } from "../../src/features/excavation/SourceConsent";
+import { tauriApi } from "../../src/app/tauri";
 
-vi.mock("@/app/tauri", () => ({
+vi.mock("../../src/app/tauri", () => ({
   tauriApi: {
     selectSourceDirectory: vi.fn()
   }
@@ -39,9 +39,9 @@ describe("SourceConsent", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
-    await waitFor(() =>
-      expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", [])
-    );
+    await waitFor(() => {
+      expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", []);
+    });
   });
 
   it("passes normalized exclusions alongside the chosen folder", async () => {
@@ -54,12 +54,12 @@ describe("SourceConsent", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", [
         "node_modules",
         "dist"
-      ])
-    );
+      ]);
+    });
   });
 
   it("rejects more exclusions than the engine accepts before opening the picker", () => {
@@ -118,12 +118,12 @@ describe("SourceConsent", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(onConfirm).toHaveBeenCalledWith("C:\\specimens\\relic-mini-repo", [
         "x".repeat(128),
         "packages/app/build"
-      ])
-    );
+      ]);
+    });
   });
 
   it("adds and removes a common exclusion chip without duplicates", () => {
@@ -152,7 +152,7 @@ describe("SourceConsent", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
-    await waitFor(() => expect(selectSourceDirectory).toHaveBeenCalled());
+    await waitFor(() => { expect(selectSourceDirectory).toHaveBeenCalled(); });
     expect(onConfirm).not.toHaveBeenCalled();
   });
 

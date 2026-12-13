@@ -1,4 +1,4 @@
-import type { ArtifactDto, EvidenceDto, FindingDto, Severity } from "@/app/model";
+import type { ArtifactDto, EvidenceDto, FindingDto, Severity } from "../app/model";
 import { isCredentialEvidence } from "./evidence";
 
 export type ReadinessTone = "strong" | "fair" | "weak";
@@ -32,8 +32,6 @@ export interface ExecutiveBrief {
   runbook: RunbookStep[];
 }
 
-const SEVERITY_RANK: Record<Severity, number> = { high: 3, medium: 2, low: 1, info: 0 };
-
 const ECOSYSTEM_LABELS: Record<string, string> = {
   npm: "Node.js / npm",
   cargo: "Rust / Cargo",
@@ -63,7 +61,16 @@ function credentialPaths(artifact: ArtifactDto): string[] {
 }
 
 function severityRank(severity: Severity): number {
-  return SEVERITY_RANK[severity];
+  switch (severity) {
+    case "high":
+      return 3;
+    case "medium":
+      return 2;
+    case "low":
+      return 1;
+    case "info":
+      return 0;
+  }
 }
 
 function relativePaths(findings: FindingDto[], evidenceById: Map<string, EvidenceDto>): string[] {

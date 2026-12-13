@@ -6,13 +6,14 @@ import type {
   GraphEdgeDto,
   GraphNodeDto,
   OpportunityDto
-} from "@/app/model";
-import { tauriApi } from "@/app/tauri";
-import { CLAIM_LABELS, ClaimBadge } from "@/components/ClaimBadge";
-import { confidenceLabel } from "@/components/EvidenceList";
-import { PagedList } from "@/components/PagedList";
-import { SeverityBadge } from "@/components/SeverityBadge";
-import { buildEvidenceIndex, evidenceSummary } from "@/lib/evidence";
+} from "../../app/model";
+import { tauriApi } from "../../app/tauri";
+import { ClaimBadge, claimLabel } from "../../components/ClaimBadge";
+import { confidenceLabel } from "../../components/EvidenceList";
+import { PagedList } from "../../components/PagedList";
+import { SeverityBadge } from "../../components/SeverityBadge";
+import { buildEvidenceIndex, evidenceSummary } from "../../lib/evidence";
+import type { Callback } from "../../lib/callback";
 
 const LAYERS = [
   "repository",
@@ -25,18 +26,18 @@ const LAYERS = [
 ] as const;
 
 // Display names for node kinds; the data keeps its own identifiers.
-const KIND_LABELS: Record<string, string> = {
-  repository: "project",
-  capability: "feature",
-  problem: "problem",
-  audience: "audience",
-  product: "product idea",
-  monetization: "pricing",
-  resurrection: "plan"
-};
+const KIND_LABELS = new Map<string, string>([
+  ["repository", "project"],
+  ["capability", "feature"],
+  ["problem", "problem"],
+  ["audience", "audience"],
+  ["product", "product idea"],
+  ["monetization", "pricing"],
+  ["resurrection", "plan"]
+]);
 
 function kindLabel(kind: string): string {
-  return KIND_LABELS[kind] ?? kind;
+  return KIND_LABELS.get(kind) ?? kind;
 }
 
 const WIDTH = 1400;
@@ -125,13 +126,13 @@ export function OpportunityGraph({
   opportunities?: OpportunityDto[];
   artifactId?: string;
   sourceToken?: string;
-  onSelectOpportunity: (opportunityId: string) => void;
+  onSelectOpportunity: Callback<[opportunityId: string]>;
 }): JSX.Element {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewState>({ kind: "idle" });
   const drawerHeading = useRef<HTMLHeadingElement | null>(null);
-  const nodeButtons = useRef(new Map<string, HTMLButtonElement>());
+  const nodeButtons = useRef<Map<string, HTMLButtonElement>>(new Map());
   const evidenceById = useMemo(() => buildEvidenceIndex(evidence), [evidence]);
   const findingsById = useMemo(
     () => new Map(findings.map((finding) => [finding.id, finding])),
@@ -213,10 +214,12 @@ export function OpportunityGraph({
     setPreview({ kind: "loading", evidenceId });
     tauriApi
       .readEvidencePreview(sourceToken, artifactId, evidenceId)
-      .then((result) => setPreview({ kind: "ready", evidenceId, preview: result }))
-      .catch((error: unknown) =>
-        setPreview({ kind: "error", evidenceId, message: previewErrorMessage(error) })
-      );
+      .then((result) => {
+        setPreview({ kind: "ready", evidenceId, preview: result });
+      })
+      .catch((error: unknown) => {
+        setPreview({ kind: "error", evidenceId, message: previewErrorMessage(error) });
+      });
   };
 
   const edgeActive = (edge: GraphEdgeDto): boolean => {
@@ -288,14 +291,14 @@ export function OpportunityGraph({
                     left: `${(position.x / WIDTH) * 100}%`,
                     top: `${(position.y / height) * 100}%`
                   }}
-                  aria-label={`${node.label}, ${kindLabel(node.kind)}, ${CLAIM_LABELS[node.claimType] ?? node.claimType}`}
+                  aria-label={`${node.label}, ${kindLabel(node.kind)}, ${claimLabel(node.claimType)}`}
                   aria-pressed={selectedId === node.id}
-                  onClick={() => select(node.id)}
-                  onMouseEnter={() => setHoveredId(node.id)}
-                  onMouseLeave={() => setHoveredId(null)}
-                  onFocus={() => setHoveredId(node.id)}
-                  onBlur={() => setHoveredId(null)}
-                  onKeyDown={(event) => handleKeyDown(event, node.id)}
+                  onClick={() => { select(node.id); }}
+                  onMouseEnter={() => { setHoveredId(node.id); }}
+                  onMouseLeave={() => { setHoveredId(null); }}
+                  onFocus={() => { setHoveredId(node.id); }}
+                  onBlur={() => { setHoveredId(null); }}
+                  onKeyDown={(event) => { handleKeyDown(event, node.id); }}
                 >
                   <span className="graph-node-kind">{kindLabel(node.kind)}</span>
                   <span className="graph-node-label">{node.label}</span>
@@ -401,7 +404,7 @@ export function OpportunityGraph({
                             <button
                               type="button"
                               className="button button-quiet"
-                              onClick={() => loadPreview(evidenceId)}
+                              onClick={() => { loadPreview(evidenceId); }}
                               disabled={active?.kind === "loading"}
                             >
                               {active?.kind === "loading" ? "Reading…" : "Preview snippet"}
@@ -454,7 +457,7 @@ export function OpportunityGraph({
               <button
                 type="button"
                 className="button button-primary"
-                onClick={() => onSelectOpportunity(opportunityIdFor(selected))}
+                onClick={() => { onSelectOpportunity(opportunityIdFor(selected)); }}
               >
                 View plan
               </button>

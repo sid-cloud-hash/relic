@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ExcavationScreen } from "@/features/excavation/ExcavationScreen";
+import { ExcavationScreen } from "../../src/features/excavation/ExcavationScreen";
 
 const phases = ["Discovering files", "Analyzing files"];
 

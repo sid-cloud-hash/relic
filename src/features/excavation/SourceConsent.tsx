@@ -1,11 +1,12 @@
 import { useMemo, useState, type JSX } from "react";
-import { tauriApi } from "@/app/tauri";
+import { tauriApi } from "../../app/tauri";
 import {
   COMMON_EXCLUSIONS,
   MAX_EXCLUSIONS,
   parseExclusions,
   validateExclusions
-} from "@/lib/exclusions";
+} from "../../lib/exclusions";
+import type { Callback } from "../../lib/callback";
 
 function errorCode(error: unknown): string | null {
   return typeof error === "object" && error !== null && "code" in error
@@ -19,11 +20,11 @@ export function SourceConsent({
   exclusionText: controlledText,
   onExclusionTextChange
 }: {
-  onConfirm: (sourceToken: string, exclusions: string[]) => void;
+  onConfirm: Callback<[sourceToken: string, exclusions: string[]]>;
   defaultExclusions?: string[];
   /** Lets the app keep the typed skip list, so a dropped folder uses it too. */
   exclusionText?: string;
-  onExclusionTextChange?: (text: string) => void;
+  onExclusionTextChange?: Callback<[text: string]>;
 }): JSX.Element {
   const [selecting, setSelecting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -102,7 +103,7 @@ export function SourceConsent({
           name="scan-exclusions"
           rows={3}
           value={exclusionText}
-          onChange={(event) => setExclusionText(event.target.value)}
+          onChange={(event) => { setExclusionText(event.target.value); }}
           aria-describedby={
             validationError
               ? "scan-exclusions-hint scan-exclusions-error"
@@ -131,7 +132,7 @@ export function SourceConsent({
               key={value}
               className="chip"
               aria-pressed={entries.includes(value)}
-              onClick={() => toggleExclusion(value)}
+              onClick={() => { toggleExclusion(value); }}
               disabled={selecting}
             >
               {value}
@@ -149,7 +150,10 @@ export function SourceConsent({
         <button
           type="button"
           className="button button-primary"
-          onClick={chooseFolder}
+          onClick={() => {
+            // chooseFolder reports its own failures through the notice.
+            void chooseFolder();
+          }}
           disabled={!canSelect}
         >
           {selecting ? "Opening folder picker…" : "Select folder"}

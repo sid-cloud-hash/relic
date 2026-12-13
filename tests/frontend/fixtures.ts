@@ -8,7 +8,7 @@ import type {
   GraphNodeDto,
   OpportunityDto,
   ResurrectionDto
-} from "@/app/model";
+} from "../../src/app/model";
 
 export const opportunityId = "7b1d0b4e-2c3e-4f6a-9c1d-3a5b7c9d1e2f";
 

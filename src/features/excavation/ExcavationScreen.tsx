@@ -1,7 +1,7 @@
 import type { JSX } from "react";
-import type { ScanProgressDto } from "@/app/model";
-import { ScanStage, type ScanStageStatus } from "@/components/ScanStage";
-import { useThrottledValue } from "@/lib/useThrottledValue";
+import type { ScanProgressDto } from "../../app/model";
+import { ScanStage, type ScanStageStatus } from "../../components/ScanStage";
+import { useThrottledValue } from "../../lib/useThrottledValue";
 
 export type ExcavationState =
   | { kind: "running" }
@@ -34,14 +34,14 @@ function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return "0 B";
   }
-  const units = ["B", "KiB", "MiB", "GiB"] as const;
   let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
+  for (const unit of ["B", "KiB", "MiB"] as const) {
+    if (value < 1024) {
+      return `${value.toFixed(unit === "B" ? 0 : 1)} ${unit}`;
+    }
     value /= 1024;
-    unit += 1;
   }
-  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+  return `${value.toFixed(1)} GiB`;
 }
 
 function formatCount(count: number): string {
