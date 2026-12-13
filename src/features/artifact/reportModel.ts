@@ -1,4 +1,5 @@
-import type { FindingDto, Severity } from "@/app/model";
+import type { FindingDto, Severity } from "../../app/model";
+import type { Callback } from "../../lib/callback";
 
 // Display order: what to fix first, then context, then the experimental extras.
 // `collapsed` sections start closed so the report opens on what matters.
@@ -67,7 +68,7 @@ export function isDependencyFinding(finding: FindingDto): boolean {
 
 export function classifyFindings(findings: FindingDto[]): FindingGroups {
   const used = new Set<string>();
-  const take = (predicate: (finding: FindingDto) => boolean): FindingDto[] => {
+  const take = (predicate: Callback<[finding: FindingDto], boolean>): FindingDto[] => {
     const picked = findings.filter(
       (finding) => !used.has(finding.id) && predicate(finding)
     );
@@ -92,10 +93,10 @@ export function classifyFindings(findings: FindingDto[]): FindingGroups {
   };
 }
 
-export function severityCounts(findings: FindingDto[]): Record<Severity, number> {
-  const counts: Record<Severity, number> = { info: 0, low: 0, medium: 0, high: 0 };
+export function severityCounts(findings: FindingDto[]): Map<Severity, number> {
+  const counts = new Map<Severity, number>();
   for (const finding of findings) {
-    counts[finding.severity] += 1;
+    counts.set(finding.severity, (counts.get(finding.severity) ?? 0) + 1);
   }
   return counts;
 }

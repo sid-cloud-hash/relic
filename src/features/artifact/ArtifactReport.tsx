@@ -8,17 +8,17 @@ import type {
   OpportunityDto,
   ProfileDto,
   Severity
-} from "@/app/model";
-import { ClaimBadge } from "@/components/ClaimBadge";
-import { DemoBadge } from "@/components/DemoBadge";
-import { EvidenceList } from "@/components/EvidenceList";
-import { PagedList } from "@/components/PagedList";
-import { SeverityBadge } from "@/components/SeverityBadge";
-import { StatusBadge } from "@/components/StatusBadge";
-import { OpportunityGraph } from "@/features/graph/OpportunityGraph";
-import { buildEvidenceIndex, evidenceLocation, isCredentialEvidence } from "@/lib/evidence";
-import { formatDate } from "@/lib/format";
-import { buildAgentPrompt, buildExecutiveBrief } from "@/lib/resurrection";
+} from "../../app/model";
+import { ClaimBadge } from "../../components/ClaimBadge";
+import { DemoBadge } from "../../components/DemoBadge";
+import { EvidenceList } from "../../components/EvidenceList";
+import { PagedList } from "../../components/PagedList";
+import { SeverityBadge } from "../../components/SeverityBadge";
+import { StatusBadge } from "../../components/StatusBadge";
+import { OpportunityGraph } from "../graph/OpportunityGraph";
+import { buildEvidenceIndex, evidenceLocation, isCredentialEvidence } from "../../lib/evidence";
+import { formatDate } from "../../lib/format";
+import { buildAgentPrompt, buildExecutiveBrief } from "../../lib/resurrection";
 import { DependencyInventory } from "./DependencyInventory";
 import { FindingCard, FindingSection } from "./FindingCard";
 import { ReportSection } from "./ReportSection";
@@ -31,6 +31,7 @@ import {
   severityCounts,
   type ReportSectionId
 } from "./reportModel";
+import type { Callback } from "../../lib/callback";
 
 const SEVERITY_FILTERS: ReadonlyArray<{ value: Severity | "all"; label: string }> = [
   { value: "all", label: "All" },
@@ -40,14 +41,13 @@ const SEVERITY_FILTERS: ReadonlyArray<{ value: Severity | "all"; label: string }
   { value: "info", label: "Info" }
 ];
 
-const SEVERITY_ORDER: Severity[] = ["high", "medium", "low", "info"];
-
-const SEVERITY_SUMMARY: Record<Severity, string> = {
-  high: "high impact",
-  medium: "medium impact",
-  low: "low impact",
-  info: "info"
-};
+// Highest impact first.
+const SEVERITY_SUMMARY: { level: Severity; summary: string }[] = [
+  { level: "high", summary: "high impact" },
+  { level: "medium", summary: "medium impact" },
+  { level: "low", summary: "low impact" },
+  { level: "info", summary: "info" }
+];
 
 function CapabilityCard({
   capability,
@@ -75,7 +75,7 @@ function OpportunityCard({
 }: {
   opportunity: OpportunityDto;
   evidenceById: Map<string, EvidenceDto>;
-  onSelectOpportunity: (opportunityId: string) => void;
+  onSelectOpportunity: Callback<[opportunityId: string]>;
 }): JSX.Element {
   return (
     <article className="claim-card opportunity-card">
@@ -88,7 +88,7 @@ function OpportunityCard({
       <button
         type="button"
         className="button button-primary"
-        onClick={() => onSelectOpportunity(opportunity.id)}
+        onClick={() => { onSelectOpportunity(opportunity.id); }}
       >
         View plan
       </button>
@@ -172,7 +172,7 @@ export function ArtifactReport({
   sourceToken?: string;
   onExport: () => void;
   onRescan?: () => void;
-  onSelectOpportunity: (opportunityId: string) => void;
+  onSelectOpportunity: Callback<[opportunityId: string]>;
 }): JSX.Element {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -207,15 +207,17 @@ export function ArtifactReport({
     const text = buildAgentPrompt(artifact, brief, evidenceById);
     const report = (state: CopyState) => {
       setCopyState(state);
-      window.setTimeout(() => setCopyState("idle"), 2400);
+      window.setTimeout(() => { setCopyState("idle"); }, 2400);
     };
-    if (!navigator.clipboard?.writeText) {
+    // Some webviews and insecure contexts expose no clipboard API at all.
+    const clipboard = navigator.clipboard as Clipboard | undefined;
+    if (!clipboard?.writeText) {
       report("error");
       return;
     }
-    navigator.clipboard.writeText(text).then(
-      () => report("copied"),
-      () => report("error")
+    clipboard.writeText(text).then(
+      () => { report("copied"); },
+      () => { report("error"); }
     );
   };
 
@@ -247,7 +249,7 @@ export function ArtifactReport({
     for (const section of sections) {
       observer.observe(section);
     }
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); };
   }, []);
 
   const toggleSection = (id: string): void => {
@@ -272,7 +274,9 @@ export function ArtifactReport({
       return next;
     });
     setActiveSection(id);
-    document.getElementById(id)?.scrollIntoView?.({ block: "start" });
+    // jsdom, which the tests run in, does not implement scrollIntoView.
+    const section: Partial<Pick<HTMLElement, "scrollIntoView">> | null = document.getElementById(id);
+    section?.scrollIntoView?.({ block: "start" });
   };
 
   const categoryCounts = useMemo(
@@ -630,9 +634,9 @@ export function ArtifactReport({
           </div>
           {filtered.length > 0 ? (
             <ul className="summary-severity" aria-label="Findings by impact">
-              {SEVERITY_ORDER.filter((level) => counts[level] > 0).map((level) => (
+              {SEVERITY_SUMMARY.filter(({ level }) => counts.has(level)).map(({ level, summary }) => (
                 <li key={level}>
-                  {counts[level]} {SEVERITY_SUMMARY[level]}
+                  {counts.get(level)} {summary}
                 </li>
               ))}
             </ul>
@@ -646,7 +650,7 @@ export function ArtifactReport({
               type="search"
               value={query}
               placeholder="Search titles, summaries, and recommendations"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => { setQuery(event.target.value); }}
             />
           </label>
           <div className="severity-filter" role="group" aria-label="Impact filter">
@@ -656,7 +660,7 @@ export function ArtifactReport({
                 type="button"
                 className="button button-quiet"
                 aria-pressed={severity === option.value}
-                onClick={() => setSeverity(option.value)}
+                onClick={() => { setSeverity(option.value); }}
               >
                 {option.label}
               </button>
@@ -677,7 +681,7 @@ export function ArtifactReport({
             id={section.id}
             title={section.title}
             open={openSections.has(section.id)}
-            onToggle={() => toggleSection(section.id)}
+            onToggle={() => { toggleSection(section.id); }}
             note={sections[section.id].note}
           >
             {sections[section.id].body}

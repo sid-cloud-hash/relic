@@ -1165,10 +1165,11 @@ a:focus-visible,
   border-left: 3px solid var(--color-danger);
 }
 
-.finding-recommendation {
+/* Scoped to beat `.claim-card p`. */
+.claim-card .finding-recommendation {
   padding-left: var(--space-3);
   border-left: 2px solid var(--color-border);
-  color: var(--color-text) !important;
+  color: var(--color-text);
   font-size: 0.88rem;
 }
 
@@ -2249,10 +2250,11 @@ a:focus-visible,
   line-height: 1.5;
 }
 
-.runbook-paths {
+/* Scoped to beat `.runbook-body p`. */
+.runbook-body .runbook-paths {
   color: var(--color-muted);
   font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 0.78rem !important;
+  font-size: 0.78rem;
   overflow-wrap: anywhere;
 }
 
@@ -2467,10 +2469,11 @@ a:focus-visible,
   line-height: 1.5;
 }
 
-.drawer-recommendation {
+/* Scoped to beat `.drawer-links p`. */
+.drawer-links .drawer-recommendation {
   padding-left: var(--space-2);
   border-left: 2px solid var(--color-accent);
-  color: var(--color-text) !important;
+  color: var(--color-text);
 }
 
 .drawer-evidence {
@@ -2553,6 +2556,7 @@ a:focus-visible,
   }
 }
 
+/* stylelint-disable declaration-no-important -- reduced-motion reset must override every component animation */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -2572,3 +2576,4 @@ a:focus-visible,
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
+/* stylelint-enable declaration-no-important */

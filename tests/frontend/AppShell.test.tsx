@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { AppShell } from "@/app/AppShell";
+import { AppShell } from "../../src/app/AppShell";
 
 function renderShell() {
   const onHome = vi.fn();

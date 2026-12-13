@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { SettingsScreen } from "@/features/settings/SettingsScreen";
+import { SettingsScreen } from "../../src/features/settings/SettingsScreen";
 
 const basePreferences = { defaultExclusions: [], reduceMotion: false, theme: "system" as const };
 

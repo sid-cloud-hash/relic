@@ -24,7 +24,7 @@ export function useThrottledValue<T>(value: T, intervalMs: number, flushKey?: un
       },
       Math.max(0, intervalMs - elapsed)
     );
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); };
   }, [value, intervalMs, flushKey]);
 
   return throttled;

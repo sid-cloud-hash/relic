@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { GraphNodeDto } from "@/app/model";
-import { CLAIM_LABELS } from "@/components/ClaimBadge";
-import { OpportunityGraph } from "@/features/graph/OpportunityGraph";
+import type { GraphNodeDto } from "../../src/app/model";
+import { claimLabel } from "../../src/components/ClaimBadge";
+import { OpportunityGraph } from "../../src/features/graph/OpportunityGraph";
 import { artifactFixture, opportunityId } from "./fixtures";
 
 describe("OpportunityGraph", () => {
@@ -22,7 +22,16 @@ describe("OpportunityGraph", () => {
 
     for (const node of artifactFixture.graph.nodes) {
       const button = screen.getByRole("button", {
-        name: new RegExp(`^${node.label}, .+, ${CLAIM_LABELS[node.claimType]}$`)
+        // Accessible name is "<label>, <kind>, <claim>"; compare as plain text.
+        name: (name) => {
+          const prefix = `${node.label}, `;
+          const suffix = `, ${claimLabel(node.claimType)}`;
+          return (
+            name.length > prefix.length + suffix.length &&
+            name.startsWith(prefix) &&
+            name.endsWith(suffix)
+          );
+        }
       });
       expect(button).toHaveAttribute("title", node.label);
       expect(button).toBeEnabled();
@@ -164,8 +173,10 @@ describe("OpportunityGraph", () => {
     ).sort((left, right) => left - right);
 
     expect(tops).toHaveLength(12);
-    for (let index = 1; index < tops.length; index += 1) {
-      expect(tops[index] - tops[index - 1]).toBeGreaterThanOrEqual(44);
+    let previous = tops[0];
+    for (const top of tops.slice(1)) {
+      expect(top - previous).toBeGreaterThanOrEqual(44);
+      previous = top;
     }
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EvidenceDto } from "@/app/model";
+import type { EvidenceDto } from "../../src/app/model";
 import {
   buildAgentPrompt,
   buildExecutiveBrief,
@@ -7,18 +7,22 @@ import {
   detectedStack,
   readinessSummary,
   topBlockers
-} from "@/lib/resurrection";
+} from "../../src/lib/resurrection";
 import { artifactFixture } from "./fixtures";
 
 const noCredentials = {
   ...artifactFixture,
   evidence: artifactFixture.evidence.filter((item) => item.category !== "secret")
 };
+const fixtureProfile = noCredentials.profile;
+if (!fixtureProfile) {
+  throw new Error("artifactFixture must include a profile");
+}
 // A tidy project: tests, docs, an entry point, no findings, complete scan.
 const healthy = {
   ...noCredentials,
   findings: [],
-  profile: { ...noCredentials.profile!, testFiles: 4, testRatio: 0.5, documentationFiles: 2 }
+  profile: { ...fixtureProfile, testFiles: 4, testRatio: 0.5, documentationFiles: 2 }
 };
 
 const evidenceById = new Map<string, EvidenceDto>(

@@ -1,9 +1,10 @@
 import type { JSX } from "react";
-import type { ArtifactDto, ArtifactDiff, ClaimType, FindingDto, Severity } from "@/app/model";
-import { ClaimBadge } from "@/components/ClaimBadge";
-import { SeverityBadge } from "@/components/SeverityBadge";
-import type { ExecutiveBrief } from "@/lib/resurrection";
+import type { ArtifactDto, ArtifactDiff, ClaimType, FindingDto, Severity } from "../../app/model";
+import { ClaimBadge } from "../../components/ClaimBadge";
+import { SeverityBadge } from "../../components/SeverityBadge";
+import type { ExecutiveBrief } from "../../lib/resurrection";
 import { ScanDiffCard } from "./ScanDiffCard";
+import type { Callback } from "../../lib/callback";
 
 export type CopyState = "idle" | "copied" | "error";
 
@@ -87,7 +88,7 @@ export function ResurrectionOverview({
   brief: ExecutiveBrief;
   diff: ArtifactDiff | null;
   diffState: "idle" | "loading" | "ready" | "error";
-  onJump: (sectionId: string) => void;
+  onJump: Callback<[sectionId: string]>;
   copyState: CopyState;
   onCopySpec: () => void;
 }): JSX.Element {
@@ -165,7 +166,7 @@ export function ResurrectionOverview({
                   <button
                     type="button"
                     className="button button-quiet"
-                    onClick={() => onJump(blockerSection(finding))}
+                    onClick={() => { onJump(blockerSection(finding)); }}
                   >
                     Show in report
                   </button>

@@ -16,6 +16,7 @@ import { HomeScreen } from "./features/home/HomeScreen";
 import { ResurrectionPlan } from "./features/resurrection/ResurrectionPlan";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { parseExclusions } from "./lib/exclusions";
+import type { Callback } from "./lib/callback";
 
 export const THEME_CACHE_KEY = "relic-theme";
 
@@ -66,7 +67,7 @@ export default function App() {
   // saved defaults apply. Dropped folders and rescans use it too.
   const [skipText, setSkipText] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
-  const dropHandler = useRef<(token: string) => void>(() => undefined);
+  const dropHandler = useRef<Callback<[token: string]>>(() => undefined);
   const openRequest = useRef(0);
   const scanRequest = useRef(0);
   const vaultRequest = useRef(0);
@@ -515,7 +516,7 @@ export default function App() {
           state={excavation}
           progress={scanProgress}
           notice={scanNotice}
-          onRetry={() => startScan(view.sourceToken, view.exclusions)}
+          onRetry={() => { startScan(view.sourceToken, view.exclusions); }}
           onCancel={cancelExcavation}
         />
       );
@@ -532,32 +533,31 @@ export default function App() {
             diff={diff}
             diffState={diffState}
             sourceToken={sourceTokens.get(view.artifact.id)}
-            onExport={() => exportArtifact(view.artifact)}
-            onRescan={view.artifact.demo ? undefined : () => rescanArtifact(view.artifact)}
-            onSelectOpportunity={(opportunityId) =>
-              setView({ kind: "resurrection", artifact: view.artifact, opportunityId })
-            }
+            onExport={() => { exportArtifact(view.artifact); }}
+            onRescan={view.artifact.demo ? undefined : () => { rescanArtifact(view.artifact); }}
+            onSelectOpportunity={(opportunityId) => {
+              setView({ kind: "resurrection", artifact: view.artifact, opportunityId });
+            }}
           />
         </div>
       );
       break;
     case "resurrection": {
       const plans = view.artifact.resurrections;
-      const planIndex = plans.findIndex(
-        (resurrection) => resurrection.opportunityId === view.opportunityId
-      );
-      const plan = planIndex >= 0 ? plans[planIndex] : undefined;
+      const plan = plans.find((resurrection) => resurrection.opportunityId === view.opportunityId);
+      const planIndex = plan ? plans.indexOf(plan) : -1;
       const previousPlan = planIndex > 0 ? plans[planIndex - 1] : undefined;
       const nextPlan =
         planIndex >= 0 && planIndex < plans.length - 1 ? plans[planIndex + 1] : undefined;
-      const openPlan = (opportunityId: string) =>
+      const openPlan = (opportunityId: string) => {
         setView({ kind: "resurrection", artifact: view.artifact, opportunityId });
+      };
       content = plan ? (
         <div className="view-stack">
           <button
             type="button"
             className="button button-quiet"
-            onClick={() => setView({ kind: "artifact", artifact: view.artifact })}
+            onClick={() => { setView({ kind: "artifact", artifact: view.artifact }); }}
           >
             Back to report
           </button>
@@ -565,9 +565,9 @@ export default function App() {
             resurrection={plan}
             evidence={view.artifact.evidence}
             demo={view.artifact.demo}
-            onBack={() => setView({ kind: "artifact", artifact: view.artifact })}
-            onPrevious={previousPlan ? () => openPlan(previousPlan.opportunityId) : undefined}
-            onNext={nextPlan ? () => openPlan(nextPlan.opportunityId) : undefined}
+            onBack={() => { setView({ kind: "artifact", artifact: view.artifact }); }}
+            onPrevious={previousPlan ? () => { openPlan(previousPlan.opportunityId); } : undefined}
+            onNext={nextPlan ? () => { openPlan(nextPlan.opportunityId); } : undefined}
             previousLabel={previousPlan?.title}
             nextLabel={nextPlan?.title}
           />
@@ -580,7 +580,7 @@ export default function App() {
           <button
             type="button"
             className="button"
-            onClick={() => setView({ kind: "artifact", artifact: view.artifact })}
+            onClick={() => { setView({ kind: "artifact", artifact: view.artifact }); }}
           >
             Back to report
           </button>
@@ -613,7 +613,7 @@ export default function App() {
           { label: "Reports", onClick: goHome },
           {
             label: view.artifact.sourceName,
-            onClick: () => setView({ kind: "artifact", artifact: view.artifact })
+            onClick: () => { setView({ kind: "artifact", artifact: view.artifact }); }
           },
           { label: plan?.title ?? "Plan" }
         ];

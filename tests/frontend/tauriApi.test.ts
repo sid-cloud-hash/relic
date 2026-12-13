@@ -6,11 +6,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke,
   Channel: class MockChannel {
-    onmessage: ((message: unknown) => void) | null = null;
+    onmessage: Callback<[message: unknown]> | null = null;
   }
 }));
 
-import { tauriApi } from "@/app/tauri";
+import { tauriApi } from "../../src/app/tauri";
+import type { Callback } from "../../src/lib/callback";
 
 describe("tauriApi IPC contract", () => {
   beforeEach(() => {

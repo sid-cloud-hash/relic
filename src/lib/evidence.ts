@@ -1,4 +1,4 @@
-import type { EvidenceDto } from "@/app/model";
+import type { EvidenceDto } from "../app/model";
 
 export function buildEvidenceIndex(items: EvidenceDto[]): Map<string, EvidenceDto> {
   return new Map(items.map((item) => [item.id, item]));

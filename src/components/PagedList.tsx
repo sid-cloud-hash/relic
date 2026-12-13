@@ -1,5 +1,6 @@
 import { useState, type JSX, type ReactNode } from "react";
-import { FINDING_PAGE_SIZE } from "@/features/artifact/reportModel";
+import { FINDING_PAGE_SIZE } from "../features/artifact/reportModel";
+import type { Callback } from "../lib/callback";
 
 /** Renders the first page of a long list with a "Show more" button for the rest. */
 export function PagedList<T>({
@@ -10,7 +11,7 @@ export function PagedList<T>({
   ordered = false
 }: {
   items: T[];
-  renderItem: (item: T, index: number) => ReactNode;
+  renderItem: Callback<[item: T, index: number], ReactNode>;
   noun: string;
   className?: string;
   ordered?: boolean;
@@ -24,7 +25,7 @@ export function PagedList<T>({
         <button
           type="button"
           className="button button-quiet"
-          onClick={() => setLimit((current) => current + FINDING_PAGE_SIZE)}
+          onClick={() => { setLimit((current) => current + FINDING_PAGE_SIZE); }}
         >
           Show more {noun} ({items.length - limit} remaining)
         </button>

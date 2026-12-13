@@ -1,9 +1,9 @@
 import type { JSX } from "react";
-import type { ArtifactDiff, ArtifactSummaryDto, DiffFinding } from "@/app/model";
-import { PagedList } from "@/components/PagedList";
-import { SeverityBadge } from "@/components/SeverityBadge";
-import { StatusBadge } from "@/components/StatusBadge";
-import { formatDate } from "@/lib/format";
+import type { ArtifactDiff, ArtifactSummaryDto, DiffFinding } from "../../app/model";
+import { PagedList } from "../../components/PagedList";
+import { SeverityBadge } from "../../components/SeverityBadge";
+import { StatusBadge } from "../../components/StatusBadge";
+import { formatDate } from "../../lib/format";
 
 type ScanStatus = ArtifactSummaryDto["status"];
 

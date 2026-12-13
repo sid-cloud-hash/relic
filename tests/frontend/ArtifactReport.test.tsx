@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ArtifactReport } from "@/features/artifact/ArtifactReport";
+import { ArtifactReport } from "../../src/features/artifact/ArtifactReport";
 import { artifactFixture, opportunityId } from "./fixtures";
+import { present } from "./dom";
 
 const fixtureSecret = readFileSync(
   "tests/fixtures/relic-mini-repo/.env.example",
@@ -34,7 +35,7 @@ describe("ArtifactReport", () => {
       .closest("article");
     expect(opportunityCard).not.toBeNull();
     expect(
-      within(opportunityCard as HTMLElement).getByRole("button", { name: /show evidence/i })
+      within(present(opportunityCard)).getByRole("button", { name: /show evidence/i })
     ).toBeEnabled();
   });
 
@@ -147,7 +148,7 @@ describe("ArtifactReport", () => {
     expand("What the app does");
     expand("Product ideas (experimental)");
 
-    const articles = document.querySelectorAll("article.claim-card");
+    const articles = document.querySelectorAll<HTMLElement>("article.claim-card");
     expect(articles.length).toBe(4);
     for (const article of articles) {
       expect(
@@ -155,7 +156,7 @@ describe("ArtifactReport", () => {
         "claim badge missing"
       ).not.toBeNull();
       expect(
-        within(article as HTMLElement).getByRole("button", { name: /show evidence/i })
+        within(article).getByRole("button", { name: /show evidence/i })
       ).toBeEnabled();
     }
   });
@@ -170,9 +171,9 @@ describe("ArtifactReport", () => {
       />
     );
     expand("Product ideas (experimental)");
-    const card = screen
-      .getByRole("heading", { name: /product direction: relicclient/i })
-      .closest("article") as HTMLElement;
+    const card = present(
+      screen.getByRole("heading", { name: /product direction: relicclient/i }).closest("article")
+    );
 
     fireEvent.click(within(card).getByRole("button", { name: /show evidence/i }));
 
@@ -219,9 +220,9 @@ describe("ArtifactReport", () => {
     );
     expand("Product ideas (experimental)");
 
-    const card = screen
-      .getByRole("heading", { name: /product direction: relicclient/i })
-      .closest("article") as HTMLElement;
+    const card = present(
+      screen.getByRole("heading", { name: /product direction: relicclient/i }).closest("article")
+    );
     fireEvent.click(within(card).getByRole("button", { name: /show evidence/i }));
 
     expect(within(card).getByText("Evidence unavailable")).toBeVisible();
@@ -470,9 +471,9 @@ describe("ArtifactReport", () => {
       />
     );
 
-    const architecture = screen
-      .getByRole("heading", { name: "Architecture & technology" })
-      .closest("section") as HTMLElement;
+    const architecture = present(
+      screen.getByRole("heading", { name: "Architecture & technology" }).closest("section")
+    );
     expect(within(architecture).getAllByRole("article")).toHaveLength(50);
 
     fireEvent.click(within(architecture).getByRole("button", { name: /show more findings/i }));
@@ -548,9 +549,9 @@ describe("ArtifactReport", () => {
       />
     );
 
-    const security = screen
-      .getByRole("heading", { name: "Security concerns" })
-      .closest("section") as HTMLElement;
+    const security = present(
+      screen.getByRole("heading", { name: "Security concerns" }).closest("section")
+    );
     const block = within(security).getByRole("note", { name: "Possible leaked credentials" });
     expect(within(block).getByText(".env.example:1")).toBeVisible();
     expect(within(block).getByText("[REDACTED]")).toBeVisible();

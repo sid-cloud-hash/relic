@@ -1,5 +1,5 @@
 import { useId, useState, type JSX } from "react";
-import type { EvidenceDto } from "@/app/model";
+import type { EvidenceDto } from "../app/model";
 
 function lineRange(start: number | null, end: number | null): string {
   if (start === null && end === null) {
@@ -34,7 +34,7 @@ export function EvidenceList({
         className="button evidence-toggle"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => { setOpen((current) => !current); }}
       >
         {open ? "Hide evidence" : "Show evidence"}
       </button>
