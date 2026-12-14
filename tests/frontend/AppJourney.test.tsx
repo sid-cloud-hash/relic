@@ -31,6 +31,9 @@ describe("App demo journey", () => {
     expect(
       await screen.findByRole("heading", { name: /relic-mini-repo: health report/i })
     ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Export Markdown" })).not.toBeInTheDocument();
+    expect(screen.getByText(/scan a folder to export its report as markdown/i)).toBeVisible();
+    expect(exportArtifactMarkdown).not.toHaveBeenCalled();
     expect(screen.getAllByText("SAMPLE DATA").length).toBeGreaterThanOrEqual(2);
     fireEvent.click(screen.getByRole("button", { name: "Expand Product ideas (experimental)" }));
     const graphSection = screen.getByRole("heading", { name: "Idea map" }).closest("section");
@@ -109,15 +112,17 @@ describe("App demo journey", () => {
   });
 
   it("exports the open report through the native save flow", async () => {
-    loadDemo.mockResolvedValue(demoArtifact);
+    selectSourceDirectory.mockResolvedValue("C:\\specimens\\relic-mini-repo");
+    scanSource.mockResolvedValue(artifactFixture);
     exportArtifactMarkdown.mockResolvedValue("relic-relic-mini-repo-2026-09-23.md");
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "View a sample report" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
     await screen.findByRole("heading", { name: /relic-mini-repo: health report/i });
     fireEvent.click(screen.getByRole("button", { name: "Export Markdown" }));
 
-    expect(exportArtifactMarkdown).toHaveBeenCalledWith(demoArtifact.id);
+    expect(exportArtifactMarkdown).toHaveBeenCalledWith(artifactFixture.id);
     expect(
       await screen.findByText("Report exported as relic-relic-mini-repo-2026-09-23.md.")
     ).toBeVisible();

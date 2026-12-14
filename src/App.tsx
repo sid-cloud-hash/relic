@@ -220,6 +220,7 @@ export default function App() {
   };
 
   const exportArtifact = (artifact: ArtifactDto) => {
+    if (artifact.demo) return;
     const request = exportRequest.current + 1;
     exportRequest.current = request;
     setExportState({ kind: "exporting" });
