@@ -235,6 +235,34 @@ describe("App scan errors, edits and rescans", () => {
     );
   });
 
+  it("preserves a background scan when a second folder is dropped from Saved reports", async () => {
+    selectSourceDirectory.mockResolvedValue("first-token");
+    let finish: Callback<[artifact: typeof artifactFixture]> = () => undefined;
+    scanSource.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    scanSource.mockResolvedValue(artifactFixture);
+    render(<App />);
+
+    fireEvent.click((await screen.findAllByRole("button", { name: "Scan a folder" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /select folder/i }));
+    await screen.findByRole("button", { name: "Cancel scan" });
+    fireEvent.click(screen.getByRole("button", { name: "Reports" }));
+    takeDroppedSource.mockResolvedValueOnce("second-token");
+
+    expect(await screen.findByText("A scan is already running.")).toBeVisible();
+    expect(scanSource).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { name: "Saved reports" })).toBeVisible();
+
+    await act(async () => { finish(artifactFixture); });
+    expect(screen.getByRole("button", { name: /^relic-mini-repo / })).toBeVisible();
+    expect(screen.queryByText("A scan is already running.")).toBeNull();
+
+    takeDroppedSource.mockResolvedValueOnce("third-token");
+    await waitFor(() => {
+      expect(scanSource).toHaveBeenLastCalledWith("third-token", [], expect.any(Function));
+    }, { timeout: 3000 });
+    expect(scanSource).toHaveBeenCalledTimes(2);
+  });
+
   it("ignores a folder dropped while a scan is running and says why", async () => {
     selectSourceDirectory.mockResolvedValue("first-token");
     scanSource.mockReturnValue(new Promise(() => undefined));
