@@ -45,14 +45,24 @@ export default function App() {
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const openRequest = useRef(0);
   const scanRequest = useRef(0);
+  // A native scan can outlive the screen that started it.
+  const activeScan = useRef<number | null>(null);
   const exportRequest = useRef(0);
 
   const skipEntries = () => parseExclusions(skipText ?? preferences.defaultExclusions.join("\n"));
 
+  const scanIsBusy = () => {
+    if (activeScan.current === null) return false;
+    setScanNotice("A scan is already running.");
+    return true;
+  };
+
   const startScan = (sourceToken: string, exclusions: string[] = []) => {
+    if (scanIsBusy()) return;
     setScanNotice(null);
     const request = scanRequest.current + 1;
     scanRequest.current = request;
+    activeScan.current = request;
     openRequest.current += 1;
     exportRequest.current += 1;
     setExportState({ kind: "idle" });
@@ -100,19 +110,18 @@ export default function App() {
         if (request === scanRequest.current) {
           setExcavation({ kind: "error", code: errorCode(error) });
         }
+      })
+      .finally(() => {
+        // Keep blocking even after cancellation until the native call has settled.
+        if (request === activeScan.current) {
+          activeScan.current = null;
+          setScanNotice(null);
+        }
       });
   };
 
-  const scanRunning = view.kind === "excavating" && excavation.kind === "running";
-
-  useDroppedSource((token) => {
-    if (scanRunning) {
-      // Taking the token clears the staged drop, so it is simply discarded.
-      setScanNotice("A scan is already running.");
-      return;
-    }
-    startScan(token, skipEntries());
-  });
+  // Taking the token clears the staged drop; a busy scan leaves it discarded.
+  useDroppedSource((token) => { startScan(token, skipEntries()); });
 
   const activeArtifact =
     view.kind === "artifact" || view.kind === "resurrection" ? view.artifact : null;
@@ -178,6 +187,7 @@ export default function App() {
   // A folder picked this session can be scanned again directly. Otherwise the
   // renderer has no way back to the folder, so the picker opens for it.
   const rescanArtifact = (target: { id: string; sourceName: string }) => {
+    if (scanIsBusy()) return;
     const token = sourceTokens.get(target.id);
     if (token) {
       startScan(token, skipEntries());
@@ -414,6 +424,9 @@ export default function App() {
       onHome={goHome}
       onSettings={openSettings}
     >
+      {view.kind !== "excavating" && scanNotice ? (
+        <p className="quiet-notice" role="status">{scanNotice}</p>
+      ) : null}
       {content}
     </AppShell>
   );
