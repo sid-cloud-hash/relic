@@ -200,6 +200,42 @@ describe("App scan errors, edits and rescans", () => {
     expect(selectSourceDirectory).toHaveBeenCalledTimes(1);
   });
 
+  it("opens only one picker until a saved-report rescan picker settles", async () => {
+    listArtifacts.mockResolvedValue([artifactSummaryFixture]);
+    let finish: Callback<[token: string | null]> = () => undefined;
+    const pending = new Promise((resolve) => { finish = resolve; });
+    selectSourceDirectory.mockReturnValue(pending);
+    render(<App />);
+
+    const rescan = await screen.findByRole("button", { name: "Rescan relic-mini-repo" });
+    fireEvent.click(rescan);
+    fireEvent.click(rescan);
+
+    expect(selectSourceDirectory).toHaveBeenCalledTimes(1);
+    expect(scanSource).not.toHaveBeenCalled();
+
+    await act(async () => { finish(null); });
+    fireEvent.click(rescan);
+    expect(selectSourceDirectory).toHaveBeenCalledTimes(2);
+    expect(scanSource).not.toHaveBeenCalled();
+  });
+
+  it("ignores a saved-report rescan selection after leaving the Reports screen", async () => {
+    listArtifacts.mockResolvedValue([artifactSummaryFixture]);
+    let finish: Callback<[token: string | null]> = () => undefined;
+    selectSourceDirectory.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    scanSource.mockResolvedValue(artifactFixture);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Rescan relic-mini-repo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await screen.findByRole("heading", { name: "Settings" });
+    await act(async () => { finish("no-longer-requested"); });
+
+    expect(scanSource).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
+  });
+
   it("rescans from the report header with the folder from this session", async () => {
     selectSourceDirectory.mockResolvedValue("session-token");
     scanSource.mockResolvedValue(artifactFixture);

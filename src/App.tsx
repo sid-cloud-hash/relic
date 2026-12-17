@@ -43,7 +43,9 @@ export default function App() {
   // saved defaults apply. Dropped folders and rescans use it too.
   const [skipText, setSkipText] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
+  // Invalidate delayed report and rescan responses when the user changes views.
   const openRequest = useRef(0);
+  const rescanPickerPending = useRef(false);
   const scanRequest = useRef(0);
   // A native scan can outlive the screen that started it.
   const activeScan = useRef<number | null>(null);
@@ -187,16 +189,19 @@ export default function App() {
   // A folder picked this session can be scanned again directly. Otherwise the
   // renderer has no way back to the folder, so the picker opens for it.
   const rescanArtifact = (target: { id: string; sourceName: string }) => {
-    if (scanIsBusy()) return;
+    if (rescanPickerPending.current || scanIsBusy()) return;
     const token = sourceTokens.get(target.id);
     if (token) {
       startScan(token, skipEntries());
       return;
     }
+    const request = ++openRequest.current;
+    rescanPickerPending.current = true;
     setHomeNotice(`Choose the ${target.sourceName} folder to rescan it.`);
     tauriApi
       .selectSourceDirectory()
       .then((picked) => {
+        if (request !== openRequest.current) return;
         if (picked) {
           startScan(picked, skipEntries());
         } else {
@@ -204,11 +209,15 @@ export default function App() {
         }
       })
       .catch((error) => {
+        if (request !== openRequest.current) return;
         setHomeNotice(
           errorCode(error) === "UnsupportedSource"
             ? "That folder can’t be scanned. Choose another one."
             : "The folder picker couldn’t be opened."
         );
+      })
+      .finally(() => {
+        rescanPickerPending.current = false;
       });
   };
 
@@ -366,6 +375,7 @@ export default function App() {
             onExport={() => { exportArtifact(view.artifact); }}
             onRescan={view.artifact.demo ? undefined : () => { rescanArtifact(view.artifact); }}
             onSelectOpportunity={(opportunityId) => {
+              openRequest.current += 1;
               setView({ kind: "resurrection", artifact: view.artifact, opportunityId });
             }}
           />
