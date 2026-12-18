@@ -58,7 +58,9 @@ fn parse_artifact_id(value: &str) -> Result<Uuid, AppError> {
 
 /// Opens the native folder picker and returns an opaque handle for the chosen
 /// folder. The path itself stays in this process.
-#[tauri::command]
+// The blocking dialog waits for the desktop event loop. The command must run
+// off the main thread, like export_artifact_markdown below.
+#[tauri::command(async)]
 pub fn select_source_directory(
     app: AppHandle,
     state: State<'_, AppState>,

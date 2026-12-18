@@ -145,15 +145,30 @@ describe("SourceConsent", () => {
     expect(screen.getByLabelText(/skip folders or files/i)).toHaveValue("dist\ntarget");
   });
 
-  it("does nothing when the folder picker is cancelled", async () => {
+  it("waits for the folder picker and allows a new selection after cancellation", async () => {
     const onConfirm = vi.fn();
-    selectSourceDirectory.mockResolvedValue(null);
+    let cancelPicker!: () => void;
+    selectSourceDirectory
+      .mockReturnValueOnce(new Promise((resolve) => { cancelPicker = () => { resolve(null); }; }))
+      .mockResolvedValueOnce("picked-source-token");
     render(<SourceConsent onConfirm={onConfirm} />);
 
     fireEvent.click(screen.getByRole("button", { name: /select folder/i }));
 
-    await waitFor(() => { expect(selectSourceDirectory).toHaveBeenCalled(); });
+    const pendingButton = screen.getByRole("button", { name: /opening folder picker/i });
+    expect(pendingButton).toBeDisabled();
+    fireEvent.click(pendingButton);
+    expect(selectSourceDirectory).toHaveBeenCalledTimes(1);
+
+    cancelPicker();
+    const retryButton = await screen.findByRole("button", { name: /select folder/i });
+    expect(retryButton).toBeEnabled();
     expect(onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(retryButton);
+    await waitFor(() => {
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith("picked-source-token", []);
+    });
   });
 
   it("shows a path-free notice when the folder picker fails", async () => {
