@@ -38,6 +38,25 @@ A v1.0.0 tag requires all of the following evidence:
 9. The release notes state the update policy and the database/schema
    compatibility policy.
 
+## Rebuild an exact draft candidate locally
+
+Use a fresh Windows 10/11 x64 checkout at the full draft commit SHA. Install
+the Windows build prerequisites in the README, then run these from the repo root
+in PowerShell:
+
+```powershell
+npm ci
+npm run icons
+npm run tauri build
+```
+
+Stop on any failed command. The NSIS setup file is in
+`src-tauri/target/release/bundle/nsis/` (or under your configured
+`CARGO_TARGET_DIR`). Record `git rev-parse HEAD` and the setup file's
+`Get-FileHash -Algorithm SHA256` output. This is a local rebuild, not the
+exact bytes from CI. Pull-request workflows do not upload installers. The
+existing v0.3.0 prerelease is a separate candidate, not a build of the draft.
+
 ## Installed Windows scan and export regression check
 
 Use a clean Windows 10/11 x64 test account. Record the exact candidate SHA,

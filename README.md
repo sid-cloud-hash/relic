@@ -153,7 +153,7 @@ Prerequisites: Node.js 24+, npm, Rust stable (MSVC toolchain), and Visual Studio
 Build Tools with the Desktop development with C++ workload.
 
 ```bash
-npm install
+npm ci
 npm run icons          # once per clone: generate the binary icon set
 npm run tauri dev      # desktop app
 npm run build          # renderer bundle
