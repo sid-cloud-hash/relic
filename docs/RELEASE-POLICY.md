@@ -5,7 +5,7 @@ deliberately conservative until a signed and update-capable release exists.
 
 ## Current distribution position
 
-RE.LIC 0.2.0 is an **unsigned Windows preview**:
+RE.LIC v0.3.0 is an **unsigned Windows prerelease**:
 
 - The NSIS installer and standalone executable are not Authenticode-signed.
 - Windows SmartScreen may warn on first launch.
@@ -37,6 +37,57 @@ A v1.0.0 tag requires all of the following evidence:
 8. SBOM files and SHA-256 checksums are attached to the release.
 9. The release notes state the update policy and the database/schema
    compatibility policy.
+
+## Rebuild an exact draft candidate locally
+
+Use a fresh Windows 10/11 x64 checkout at the full draft commit SHA. Install
+the Windows build prerequisites in the README, then run these from the repo root
+in PowerShell:
+
+```powershell
+npm ci
+npm run icons
+npm run tauri build
+```
+
+Stop on any failed command. The NSIS setup file is in
+`src-tauri/target/release/bundle/nsis/` (or under your configured
+`CARGO_TARGET_DIR`). Record `git rev-parse HEAD` and the setup file's
+`Get-FileHash -Algorithm SHA256` output. This is a local rebuild, not the
+exact bytes from CI. Pull-request workflows do not upload installers. The
+existing v0.3.0 prerelease is a separate candidate, not a build of the draft.
+
+## Installed Windows scan and export regression check
+
+Use a clean Windows 10/11 x64 test account. Record the exact candidate SHA,
+installer SHA-256, Windows version, and signing status. Use the installed
+application, not the browser or an unpackaged development build. Disconnect
+after installing required prerequisites. Do not bypass Windows trust warnings.
+If policy blocks the installer, record that result rather than claiming a pass.
+
+1. Make a disposable folder named `relic-picker-fixture` with one harmless
+   `README.md` containing a short invented project description. Put no
+   production files or credentials in it. Open the built-in sample report
+   first: it should explain that Markdown export is for real folder scans,
+   not offer an export button that cannot work.
+2. Open **New scan**, click **Select folder**, then cancel the native dialog.
+   The picker should open and close without a hang. No new scan should appear
+   in the Vault, and **Select folder** should be ready to use again.
+3. Open the picker again and select the disposable folder. Verify that the
+   scan completes and its report appears in the Vault. Restart RE.LIC and
+   reopen that report from the Vault. Use the rescan action and cancel the
+   reopened folder dialog; verify there is no second report. Reopen the picker
+   and select the same fixture. Verify one new scan appears. A native dialog
+   may block other clicks while open; the renderer regression separately
+   covers a delayed picker response after navigation.
+4. From the real report, choose **Export Markdown**. Cancel once, then repeat
+   and save outside the scanned folder. Open the saved Markdown and check
+   that it identifies the fixture and does not expose its absolute source
+   path. Check that the source folder still contains only the unchanged
+   fixture.
+
+Report each step separately. An installer window or a mocked renderer test
+does not establish that the native dialogs and full journey passed.
 
 ## Manual steps that cannot be automated without secrets
 
