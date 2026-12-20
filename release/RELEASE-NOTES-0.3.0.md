@@ -167,8 +167,8 @@ Not executed:
 ## Install
 
 Download `RELIC-0.3.0-windows-x64-setup.exe` and `SHA256SUMS.txt` from the
-GitHub release, then follow [QUICKSTART.md](QUICKSTART.md). Windows SmartScreen
-warns because the installer is unsigned: choose **More info → Run anyway**.
+GitHub release, then follow [QUICKSTART.md](QUICKSTART.md). This preview is
+unsigned. Stop if Windows or your organization blocks it.
 
 ## Known limitations
 

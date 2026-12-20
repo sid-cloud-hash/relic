@@ -15,8 +15,8 @@ sends it anywhere: no account, no cloud, no remote AI.
 [0.3.0 preview release](https://github.com/sid-cloud-hash/relic/releases/tag/v0.3.0) and
 run it. It installs for your user only and needs no administrator rights.
 
-- The installer is not code-signed yet, so Windows SmartScreen warns on first
-  launch: choose **More info → Run anyway**.
+- The installer is unsigned. If Windows or your organization blocks it,
+  stop. A matching checksum is not a trusted publisher signature.
 - Each release lists SHA-256 checksums in `SHA256SUMS.txt`; see
   [release/QUICKSTART.md](release/QUICKSTART.md#verify-the-download) to check
   your download.
@@ -139,8 +139,8 @@ build it yourself with the steps below; either way the result is a single
 `RELIC-0.3.0-windows-x64-setup.exe`.
 
 1. Run the installer.
-2. If SmartScreen warns, choose **More info → Run anyway** (the build is
-   unsigned).
+2. If Windows blocks the unsigned build, stop rather than overriding the
+   protection. Use only a test machine where policy permits unsigned apps.
 3. The installer adds **RE.LIC** to the Desktop and Start Menu and installs to
    `%LOCALAPPDATA%\RE.LIC` without administrator rights.
 
