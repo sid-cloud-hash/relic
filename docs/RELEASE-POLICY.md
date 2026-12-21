@@ -57,6 +57,19 @@ Stop on any failed command. The NSIS setup file is in
 exact bytes from CI. Pull-request workflows do not upload installers. The
 existing v0.3.0 prerelease is a separate candidate, not a build of the draft.
 
+## Hosted Windows package startup evidence
+
+Before an artifact is uploaded, the package job checks the unmodified
+executable from the assembled portable ZIP against both the candidate
+build and its inner manifest. It starts and stops that extracted executable,
+then installs and starts the NSIS copy and checks its build identity. The job
+records the portable executable and installer SHA-256 values. These checks
+apply to same-repository PR, manual and tag package jobs; PR binaries remain
+unshared.
+
+A passing startup check establishes that each form opens a window on the
+Windows runner, not a full offline workflow or a publisher signature.
+
 ## Installed Windows scan and export regression check
 
 Use a clean Windows 10/11 x64 test account. Record the exact candidate SHA,
