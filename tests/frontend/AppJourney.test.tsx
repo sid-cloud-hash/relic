@@ -129,6 +129,44 @@ describe("App demo journey", () => {
     expect(document.body.textContent).not.toMatch(/[a-z]:\\/i);
   });
 
+  it.each(["saved", "cancelled", "failed"])(
+    "waits for an outstanding native export after reopening a report (%s)",
+    async (outcome) => {
+      listArtifacts.mockResolvedValue([artifactSummaryFixture]);
+      getArtifact.mockResolvedValue(artifactFixture);
+      let finishExport: Callback<[fileName: string | null]> = () => undefined;
+      let rejectExport: Callback<[reason: unknown]> = () => undefined;
+      exportArtifactMarkdown
+        .mockReturnValueOnce(new Promise((resolve, reject) => {
+          finishExport = resolve;
+          rejectExport = reject;
+        }))
+        .mockResolvedValueOnce("second-report.md");
+      render(<App />);
+
+      fireEvent.click(await screen.findByRole("button", { name: /^relic-mini-repo / }));
+      fireEvent.click(await screen.findByRole("button", { name: "Export Markdown" }));
+      expect(screen.getByRole("button", { name: "Exporting…" })).toBeDisabled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Back to reports" }));
+      fireEvent.click(await screen.findByRole("button", { name: /^relic-mini-repo / }));
+      const pending = await screen.findByRole("button", { name: "Exporting…" });
+      expect(pending).toBeDisabled();
+      fireEvent.click(pending);
+      expect(exportArtifactMarkdown).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        if (outcome === "failed") rejectExport({ code: "ExportFailed" });
+        else finishExport(outcome === "saved" ? "first-report.md" : null);
+      });
+      expect(screen.queryByText("Report exported as first-report.md.")).not.toBeInTheDocument();
+      expect(screen.queryByText("The report could not be exported.")).not.toBeInTheDocument();
+      fireEvent.click(await screen.findByRole("button", { name: "Export Markdown" }));
+      expect(await screen.findByText("Report exported as second-report.md.")).toBeVisible();
+      expect(exportArtifactMarkdown).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it("scans a selected folder into the report, graph, and resurrection", async () => {
     const selectedPath = "C:\\specimens\\relic-mini-repo";
     selectSourceDirectory.mockResolvedValue(selectedPath);

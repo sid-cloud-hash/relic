@@ -38,6 +38,18 @@ A v1.0.0 tag requires all of the following evidence:
 9. The release notes state the update policy and the database/schema
    compatibility policy.
 
+## Temporary development dependency override
+
+The December 2026 advisory [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)
+affects the HTML parser used by the renderer test environment and WebdriverIO.
+The lockfile pins parse5 8.1.1, the upstream patched version, while the parents
+still request 7.x. The production dependency tree does not contain it. Node 24
+is required; normal HTML parsing, serialization, streaming and the
+WebdriverIO module import are covered by dependencyInterop.test.ts.
+This is a temporary major-version override, not proof of native E2E
+compatibility. Remove it once the upstream test dependencies support a patched
+release directly. Keep all audit gates enabled.
+
 ## Rebuild an exact draft candidate locally
 
 Use a fresh Windows 10/11 x64 checkout at the full draft commit SHA. Install
@@ -98,6 +110,14 @@ If policy blocks the installer, record that result rather than claiming a pass.
    that it identifies the fixture and does not expose its absolute source
    path. Check that the source folder still contains only the unchanged
    fixture.
+
+The Rust integration test `saved_scan_can_export_the_same_report_after_vault_restarts_without_source`
+checks the real scan service, a file-backed SQLite Vault, and Markdown rendering
+after the source fixture has been moved away. It checks that the report remains
+identical, the synthetic source bytes are unchanged, and the Markdown omits
+the absolute path and fixture credential value. It does not exercise the native
+picker or save dialog. The renderer regression also keeps a pending export
+blocked across navigation until it settles (success, cancel, or error).
 
 Report each step separately. An installer window or a mocked renderer test
 does not establish that the native dialogs and full journey passed.

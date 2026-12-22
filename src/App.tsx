@@ -50,6 +50,10 @@ export default function App() {
   // A native scan can outlive the screen that started it.
   const activeScan = useRef<number | null>(null);
   const exportRequest = useRef(0);
+  // A save dialog can outlive the report view. Keep the native request
+  // pending independently of per-report success/error feedback.
+  const exportPending = useRef(false);
+  const [exportInFlight, setExportInFlight] = useState(false);
 
   const skipEntries = () => parseExclusions(skipText ?? preferences.defaultExclusions.join("\n"));
 
@@ -239,7 +243,9 @@ export default function App() {
   };
 
   const exportArtifact = (artifact: ArtifactDto) => {
-    if (artifact.demo) return;
+    if (artifact.demo || exportPending.current) return;
+    exportPending.current = true;
+    setExportInFlight(true);
     const request = exportRequest.current + 1;
     exportRequest.current = request;
     setExportState({ kind: "exporting" });
@@ -255,6 +261,10 @@ export default function App() {
         if (request === exportRequest.current) {
           setExportState({ kind: "error" });
         }
+      })
+      .finally(() => {
+        exportPending.current = false;
+        setExportInFlight(false);
       });
   };
 
@@ -369,7 +379,7 @@ export default function App() {
           </button>
           <ArtifactReport
             artifact={view.artifact}
-            exportState={exportState}
+            exportState={exportInFlight ? { kind: "exporting" } : exportState}
             diff={diff}
             diffState={diffState}
             sourceToken={sourceTokens.get(view.artifact.id)}
