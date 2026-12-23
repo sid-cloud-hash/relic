@@ -28,7 +28,7 @@ A v1.0.0 tag requires all of the following evidence:
 3. The packaged installer is installed and launched on a clean Windows 10/11
    x64 machine, and the demo journey and one real-folder scan complete.
 4. The WebdriverIO E2E journey runs against the release binary.
-5. `npm audit --audit-level=high` and `cargo audit` report no unresolved
+5. `npm run audit` and `cargo audit` report no unresolved
    high/critical advisories; any accepted advisory is recorded with an owner
    and expiry.
 6. `LICENSE` is present and the README license section points to it.
@@ -54,9 +54,16 @@ The 23 December full development audit also reports high findings in
 [domutils](https://github.com/advisories/GHSA-42h4-gpjh-8xhf) via WebdriverIO
 → Cheerio and moderate css-what findings. The production audit is clean.
 Cheerio 1.2.0 requires domutils 3.x, which has no patched release; upstream
-notes it is incompatible with 4.x. Do not force that major override. A
-compatible upstream test-tooling upgrade and a passing high-severity
-audit remain release requirements. The smoke suite uses synthetic inputs.
+notes it is incompatible with 4.x. Do not force that major override (a 23
+December attempt broke dependencyInterop.test.ts with `adapter.isTag is not a
+function`). The owner accepted the two high domutils advisories as known
+test-only findings under item 5: they are listed by ID and package in
+`audit-known-advisories.json` with an owner and a review date, and
+`npm run audit` (scripts/audit-dev.ts) fails on any other high or critical
+advisory, on the same ID in another package, or once the review date passes.
+The production audit keeps no exceptions. Remove the entries when a
+compatible upstream test-tooling upgrade ships. The smoke suite uses synthetic
+inputs.
 
 ## Rebuild an exact draft candidate locally
 
