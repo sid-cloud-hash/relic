@@ -15,7 +15,7 @@ const application = path.join(
 );
 
 function commandExists(command: string): boolean {
-  const probe = spawnSync(command, ["--version"], { stdio: "ignore" });
+  const probe = spawnSync(command, ["--help"], { stdio: "ignore", timeout: 5_000 });
   return !probe.error && probe.status === 0;
 }
 
@@ -34,9 +34,14 @@ if (!existsSync(application)) {
   );
 }
 
+const port = 4444;
+
 export const config: Options.Testrunner = {
   runner: "local",
-  specs: ["./tests/e2e/**/*.e2e.ts"],
+  specs: ["./**/*.e2e.ts"],
+  hostname: "127.0.0.1",
+  port,
+  path: "/",
   maxInstances: 1,
   capabilities: [
     {
@@ -54,5 +59,5 @@ export const config: Options.Testrunner = {
     timeout: 120_000
   },
   connectionRetryTimeout: 120_000,
-  connectionRetryCount: 2
+  connectionRetryCount: 0
 };

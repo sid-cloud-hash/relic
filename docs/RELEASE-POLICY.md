@@ -50,6 +50,14 @@ This is a temporary major-version override, not proof of native E2E
 compatibility. Remove it once the upstream test dependencies support a patched
 release directly. Keep all audit gates enabled.
 
+The 23 December full development audit also reports high findings in
+[domutils](https://github.com/advisories/GHSA-42h4-gpjh-8xhf) via WebdriverIO
+→ Cheerio and moderate css-what findings. The production audit is clean.
+Cheerio 1.2.0 requires domutils 3.x, which has no patched release; upstream
+notes it is incompatible with 4.x. Do not force that major override. A
+compatible upstream test-tooling upgrade and a passing high-severity
+audit remain release requirements. The smoke suite uses synthetic inputs.
+
 ## Rebuild an exact draft candidate locally
 
 Use a fresh Windows 10/11 x64 checkout at the full draft commit SHA. Install

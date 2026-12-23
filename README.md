@@ -182,8 +182,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The WebdriverIO E2E skeleton is in `tests/e2e/`; it needs `tauri-driver`, a
-release build, and `msedgedriver`, and has not been executed here.
+The WebdriverIO E2E smoke is in `tests/e2e/`. On a disposable, non-elevated
+Windows test account, build the release binary, install `tauri-driver` and a
+matching `msedgedriver` on PATH (see the [Tauri manual WebDriver setup](https://v2.tauri.app/develop/tests/webdriver/manual-setup/)),
+then run `npm run test:e2e` from the repository root. The harness starts and
+stops its own driver on local ports 4444 and 4445 and waits for readiness.
+A real native session has not yet been verified. It does not test the native
+folder picker, Vault restart, or Markdown save dialog.
 
 CI runs the renderer checks on Linux, the Rust checks on Windows, and
 `npm audit` plus `cargo audit`; see

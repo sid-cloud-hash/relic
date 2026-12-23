@@ -20,7 +20,7 @@
     "sbom": "npm sbom --sbom-format cyclonedx --sbom-type application",
     "icons": "tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons",
     "tauri": "tauri",
-    "test:e2e": "wdio run tests/e2e/wdio.conf.ts"
+    "test:e2e": "node tests/e2e/run.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",
