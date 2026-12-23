@@ -1,5 +1,5 @@
 // Full dependency audit with a narrow, dated list of known test-only advisories.
-// The production audit (npm run audit:prod) has no exceptions.
+// The production audit (npm run audit:prod) has no exceptions. Run from the repository root.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -61,7 +61,7 @@ function main(): void {
     if (typeof stdout !== "string" || stdout === "") throw error;
     output = stdout;
   }
-  const known = JSON.parse(readFileSync(new URL("../audit-known-advisories.json", import.meta.url), "utf8")) as KnownAdvisories;
+  const known = JSON.parse(readFileSync("audit-known-advisories.json", "utf8")) as KnownAdvisories;
   const problems = auditProblems(JSON.parse(output) as AuditReport, known, new Date().toISOString().slice(0, 10));
   if (problems.length > 0) {
     for (const problem of problems) console.error(problem);
