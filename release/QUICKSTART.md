@@ -15,9 +15,9 @@ contains the portable executable and these documents.
 ## Install (single icon)
 
 1. Run `RELIC-0.3.0-windows-x64-setup.exe`.
-2. Windows may show **"Windows protected your PC"** because the installer is
-   not code-signed. Choose **More info → Run anyway**. Verify the checksum
-   below if you want to confirm the file is intact.
+2. The installer is unsigned. Use it only on a test machine where policy
+   permits unsigned software, and stop if Windows blocks it. The checksum
+   below verifies file integrity, not the identity of the publisher.
 3. Follow the installer. It installs for the current user only, so it does not
    ask for administrator rights, and adds:
    - a **RE.LIC** icon on the Desktop,

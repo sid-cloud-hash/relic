@@ -1,0 +1,15 @@
+{
+  "owner": "Siddharth Dobriyal",
+  "reviewBy": "2027-03-31",
+  "reason": "domutils 3.x reaches the project only through webdriverio > cheerio > css-select and cheerio-select, which the desktop end-to-end tests use. domutils 4.x has the fix but drops the isTag adapter that css-select 5 calls, so it breaks Cheerio. The shipped app has no advisories (npm run audit:prod).",
+  "advisories": [
+    {
+      "id": "GHSA-42h4-gpjh-8xhf",
+      "package": "domutils"
+    },
+    {
+      "id": "GHSA-67qx-9g9r-35qr",
+      "package": "domutils"
+    }
+  ]
+}

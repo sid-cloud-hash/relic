@@ -32,14 +32,18 @@ export function ReportHeader({
               Rescan
             </button>
           ) : null}
-          <button
-            type="button"
-            className="button"
-            onClick={onExport}
-            disabled={exportState.kind === "exporting"}
-          >
-            {exportState.kind === "exporting" ? "Exporting…" : "Export Markdown"}
-          </button>
+          {artifact.demo ? (
+            <p className="quiet-note">This is a sample. Scan a folder to export its report as Markdown.</p>
+          ) : (
+            <button
+              type="button"
+              className="button"
+              onClick={onExport}
+              disabled={exportState.kind === "exporting"}
+            >
+              {exportState.kind === "exporting" ? "Exporting…" : "Export Markdown"}
+            </button>
+          )}
         </div>
       </header>
 

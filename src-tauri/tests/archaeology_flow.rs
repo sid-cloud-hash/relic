@@ -132,6 +132,83 @@ fn scan_creates_a_traceable_local_artifact() {
 }
 
 #[test]
+fn saved_scan_can_export_the_same_report_after_vault_restarts_without_source() {
+    use relic::export::markdown::{default_file_name, render_markdown};
+    use std::fs;
+
+    // All paths are disposable, and the scanned fixture is never executed.
+    let temp = std::env::temp_dir().join(format!("relic-report-{}", Uuid::new_v4()));
+    let source = temp.join("relic-mini-repo");
+    let moved_source = temp.join("offline-source");
+    let vault = temp.join("vault.sqlite3");
+    fs::create_dir_all(source.join("src")).unwrap();
+    let files = [
+        "README.md",
+        "package.json",
+        ".env.example",
+        "src/client.ts",
+        "src/client.test.ts",
+    ];
+    for file in files {
+        fs::copy(fixture_root().join(file), source.join(file)).unwrap();
+    }
+
+    let (id, original_markdown, original_name) = {
+        let store = SqliteStore::open(&vault).unwrap();
+        let service = ArchaeologyService::new(store, ScanLimits::for_test());
+        let artifact = service.scan_source(source.clone()).unwrap();
+        assert_eq!(artifact.status, ScanStatus::Complete);
+        assert_evidence_links_exist(&artifact);
+        (
+            artifact.id,
+            render_markdown(&artifact),
+            default_file_name(&artifact),
+        )
+    };
+
+    for file in files {
+        assert_eq!(
+            fs::read(source.join(file)).unwrap(),
+            fs::read(fixture_root().join(file)).unwrap()
+        );
+    }
+    assert_eq!(
+        walkdir::WalkDir::new(&source)
+            .into_iter()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().is_file())
+            .count(),
+        files.len()
+    );
+    fs::rename(&source, &moved_source).unwrap();
+
+    {
+        let store = SqliteStore::open(&vault).unwrap();
+        let service = ArchaeologyService::new(store, ScanLimits::for_test());
+        let summaries = service.list_artifact_summaries().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, id);
+        let restored = service.get_artifact(id).unwrap().expect("saved scan");
+        assert_evidence_links_exist(&restored);
+        let markdown = render_markdown(&restored);
+        assert_eq!(markdown, original_markdown);
+        assert_eq!(default_file_name(&restored), original_name);
+        assert!(markdown.contains("relic-mini-repo"));
+        assert!(markdown.contains("package.json"));
+        assert!(markdown.contains("What this report cannot verify"));
+        assert!(!markdown.contains("unit_test_value"));
+        assert!(!markdown.contains(source.to_string_lossy().as_ref()));
+
+        // Write outside the inspected folder, as the native export is instructed to.
+        let export = temp.join(original_name);
+        fs::write(&export, &markdown).unwrap();
+        assert_eq!(fs::read_to_string(export).unwrap(), original_markdown);
+    }
+
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn empty_folders_have_an_explicit_empty_state() {
     let root = std::env::temp_dir().join(format!("relic-empty-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();

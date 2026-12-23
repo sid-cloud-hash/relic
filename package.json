@@ -15,12 +15,12 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "audit": "npm audit --audit-level=high",
+    "audit": "node scripts/audit-dev.ts",
     "audit:prod": "npm audit --omit=dev --audit-level=moderate",
     "sbom": "npm sbom --sbom-format cyclonedx --sbom-type application",
     "icons": "tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons",
     "tauri": "tauri",
-    "test:e2e": "wdio run tests/e2e/wdio.conf.ts"
+    "test:e2e": "node tests/e2e/run.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",
@@ -54,6 +54,7 @@
   },
   "overrides": {
     "minimatch": "11.0.10",
-    "glob": "15.0.0"
+    "glob": "15.0.0",
+    "parse5": "8.1.1"
   }
 }

@@ -15,8 +15,8 @@ sends it anywhere: no account, no cloud, no remote AI.
 [0.3.0 preview release](https://github.com/sid-cloud-hash/relic/releases/tag/v0.3.0) and
 run it. It installs for your user only and needs no administrator rights.
 
-- The installer is not code-signed yet, so Windows SmartScreen warns on first
-  launch: choose **More info → Run anyway**.
+- The installer is unsigned. If Windows or your organization blocks it,
+  stop. A matching checksum is not a trusted publisher signature.
 - Each release lists SHA-256 checksums in `SHA256SUMS.txt`; see
   [release/QUICKSTART.md](release/QUICKSTART.md#verify-the-download) to check
   your download.
@@ -139,8 +139,8 @@ build it yourself with the steps below; either way the result is a single
 `RELIC-0.3.0-windows-x64-setup.exe`.
 
 1. Run the installer.
-2. If SmartScreen warns, choose **More info → Run anyway** (the build is
-   unsigned).
+2. If Windows blocks the unsigned build, stop rather than overriding the
+   protection. Use only a test machine where policy permits unsigned apps.
 3. The installer adds **RE.LIC** to the Desktop and Start Menu and installs to
    `%LOCALAPPDATA%\RE.LIC` without administrator rights.
 
@@ -153,7 +153,7 @@ Prerequisites: Node.js 24+, npm, Rust stable (MSVC toolchain), and Visual Studio
 Build Tools with the Desktop development with C++ workload.
 
 ```bash
-npm install
+npm ci
 npm run icons          # once per clone: generate the binary icon set
 npm run tauri dev      # desktop app
 npm run build          # renderer bundle
@@ -182,8 +182,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The WebdriverIO E2E skeleton is in `tests/e2e/`; it needs `tauri-driver`, a
-release build, and `msedgedriver`, and has not been executed here.
+The WebdriverIO E2E smoke is in `tests/e2e/`. On a disposable, non-elevated
+Windows test account, build the release binary, install `tauri-driver` and a
+matching `msedgedriver` on PATH (see the [Tauri manual WebDriver setup](https://v2.tauri.app/develop/tests/webdriver/manual-setup/)),
+then run `npm run test:e2e` from the repository root. The harness starts and
+stops its own driver on local ports 4444 and 4445 and waits for readiness.
+A real native session has not yet been verified. It does not test the native
+folder picker, Vault restart, or Markdown save dialog.
 
 CI runs the renderer checks on Linux, the Rust checks on Windows, and
 `npm audit` plus `cargo audit`; see
