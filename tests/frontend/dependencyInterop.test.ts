@@ -3,11 +3,10 @@ import { createRequire } from "node:module";
 import { load, stringStream } from "cheerio";
 import { expect, it } from "vitest";
 
-// parse5 8.1.1, css-what 8.1.0 and domutils 4.1.2 are security overrides while
-// Cheerio's supported ranges remain on older majors. Exercise normal parse,
-// selector, text, serialize and stream entry points on Node 24;
+// parse5 8.1.1 is a security override while Cheerio's supported range remains
+// on 7.x. Exercise normal parse/serialize and stream entry points on Node 24;
 // this is not a WebDriver session or an installed application test.
-it("keeps normal Cheerio parsing and the WebDriverIO import working with the security overrides", async () => {
+it("keeps normal Cheerio parsing and the WebDriverIO import working with the parse5 override", async () => {
   const require = createRequire(import.meta.url);
   const cjs = require("cheerio") as typeof import("cheerio");
   const html = "<main><p>Fixture &amp; report</p></main>";
